@@ -56,10 +56,11 @@ use paigasus_helikon_core::{
     FailureSlot, InvalidResume, RunConfig, RunContext, RunError, RunErrorSlot, RunInterrupt,
     RunResult, RunResultStreaming, Runner, Session, SessionEvent, SessionRecorder,
 };
+use temporalio_client::errors::WorkflowInteractionError;
 use temporalio_client::{
-    Client, HistoryEventFilterType, QueryRejectCondition, RetryOptions, RpcOptions,
-    WorkflowCancelOptions, WorkflowFetchHistoryOptions, WorkflowGetResultOptions, WorkflowHandle,
-    WorkflowQueryOptions, WorkflowStartOptions,
+    Client, QueryRejectCondition, RetryOptions, RpcOptions, WorkflowCancelOptions,
+    WorkflowDescribeOptions, WorkflowGetResultOptions, WorkflowHandle, WorkflowQueryOptions,
+    WorkflowStartOptions,
 };
 use temporalio_common::HasWorkflowDefinition;
 use tokio::sync::mpsc;
@@ -113,26 +114,20 @@ impl WorkflowRun for SdkRun {
             .map_err(|e| classify_result(&e))
     }
 
-    /// The probe is the RPC of the wait, so it needs no other permission. Its
-    /// content is not used, because only the SDK decodes the result.
+    /// The probe is a `describe` request, because its reply is small. A page of
+    /// the history can be so large that the probe times out. Only the wait reads
+    /// the result, so a success does not use the reply.
     async fn probe(&self) -> Result<(), WaitFailure> {
         let rpc_options = RpcOptions::builder()
             .retry_options(RetryOptions::no_retries())
             .build();
-        let options = WorkflowFetchHistoryOptions::builder()
-            .skip_archival(true)
-            .wait_new_event(false)
-            // With `CloseEvent`, the server holds the request for 20 s while the
-            // workflow runs.
-            .event_filter_type(HistoryEventFilterType::AllEvent)
+        let options = WorkflowDescribeOptions::builder()
             .rpc_options(rpc_options)
             .build();
-        // The stream gets a page only on demand, so this reads no page after the
-        // first event. An empty history is also an answer.
-        let mut history = std::pin::pin!(self.handle.fetch_history(options));
-        match history.next().await {
-            Some(Err(e)) => Err(classify_probe(&e)),
-            Some(Ok(_)) | None => Ok(()),
+        match self.handle.describe(options).await {
+            // The server also answered if the SDK cannot decode the reply.
+            Ok(_) | Err(WorkflowInteractionError::PayloadConversion(_)) => Ok(()),
+            Err(e) => Err(classify_probe(&e)),
         }
     }
 
@@ -1298,12 +1293,13 @@ mod tests {
         use temporalio_client::tonic::Status;
         use temporalio_client::{ClientOptions, Connection, ConnectionOptions};
         use temporalio_common::protos::temporal::api::common::v1::{Payload, Payloads};
-        use temporalio_common::protos::temporal::api::enums::v1::HistoryEventFilterType as Filter;
         use temporalio_common::protos::temporal::api::history::v1::{
             history_event::Attributes, History, HistoryEvent,
             WorkflowExecutionCompletedEventAttributes,
         };
+        use temporalio_common::protos::temporal::api::workflow::v1::WorkflowExecutionInfo;
         use temporalio_common::protos::temporal::api::workflowservice::v1::{
+            DescribeWorkflowExecutionRequest, DescribeWorkflowExecutionResponse,
             GetWorkflowExecutionHistoryRequest, GetWorkflowExecutionHistoryResponse,
             StartWorkflowExecutionResponse,
         };
@@ -1311,13 +1307,15 @@ mod tests {
         use super::*;
         use crate::payloads::{FinalOutputPayload, RunStatusPayload};
 
-        /// The reply to one history request.
+        /// The reply to one request.
         type Reply = Result<Vec<u8>, Status>;
 
-        /// A client whose server starts each workflow with the run id `run-1`
-        /// and answers each history request with `history`.
+        /// A client whose server starts each workflow with the run id `run-1`.
+        /// `wait` answers each request of a wait for the result, and `probe`
+        /// answers each request of a probe.
         async fn client(
-            history: impl Fn(GetWorkflowExecutionHistoryRequest) -> Reply + Send + Sync + 'static,
+            wait: impl Fn(GetWorkflowExecutionHistoryRequest) -> Reply + Send + Sync + 'static,
+            probe: impl Fn(DescribeWorkflowExecutionRequest) -> Reply + Send + Sync + 'static,
         ) -> Client {
             let service = CallbackBasedGrpcService {
                 callback: Arc::new(move |request| {
@@ -1329,9 +1327,13 @@ mod tests {
                             ..Default::default()
                         }
                         .encode_to_vec()),
-                        "GetWorkflowExecutionHistory" => history(
+                        "GetWorkflowExecutionHistory" => wait(
                             GetWorkflowExecutionHistoryRequest::decode(request.proto)
                                 .expect("a history request"),
+                        ),
+                        "DescribeWorkflowExecution" => probe(
+                            DescribeWorkflowExecutionRequest::decode(request.proto)
+                                .expect("a describe request"),
                         ),
                         _ => Err(Status::unavailable("no such call")),
                     };
@@ -1445,72 +1447,81 @@ mod tests {
             runner.start(prepared.input, None).await.unwrap()
         }
 
-        #[tokio::test]
-        async fn the_probe_reads_one_page_of_all_events_without_a_wait() {
+        /// Probe one time. The server answers each describe request with `reply`.
+        /// The value is the result of the probe and the requests.
+        async fn probe_once(
+            reply: Reply,
+        ) -> (
+            Result<(), WaitFailure>,
+            RunIds,
+            Vec<DescribeWorkflowExecutionRequest>,
+        ) {
             let requests = Arc::new(Mutex::new(Vec::new()));
             let seen = requests.clone();
-            let client = client(move |request| {
-                // The first page offers a second one. The probe must not read it.
-                let token = if request.next_page_token.is_empty() {
-                    b"more".to_vec()
-                } else {
-                    Vec::new()
-                };
-                seen.lock().unwrap().push(request);
-                Ok(GetWorkflowExecutionHistoryResponse {
-                    history: Some(History {
-                        events: vec![HistoryEvent::default()],
-                    }),
-                    next_page_token: token,
-                    ..Default::default()
-                }
-                .encode_to_vec())
-            })
+            let client = client(
+                |_| panic!("the probe sends no history request"),
+                move |request| {
+                    seen.lock().unwrap().push(request);
+                    reply.clone()
+                },
+            )
             .await;
             let run = started_run(client).await;
+            let result = run.probe().await;
+            let requests = requests.lock().unwrap().clone();
+            (result, run.ids(), requests)
+        }
 
-            run.probe().await.expect("the probe succeeds");
+        #[tokio::test]
+        async fn the_probe_sends_one_describe_request() {
+            let (result, ids, requests) = probe_once(Ok(Vec::new())).await;
 
-            let requests = requests.lock().unwrap();
+            result.expect("the probe succeeds");
             let [request] = requests.as_slice() else {
-                panic!("one history request: {requests:?}");
+                panic!("one describe request: {requests:?}");
             };
             assert_eq!(request.namespace, "ns");
             let execution = request.execution.as_ref().expect("an execution");
-            assert_eq!(execution.workflow_id, run.ids().workflow_id);
+            assert_eq!(execution.workflow_id, ids.workflow_id);
             assert_eq!(execution.run_id, "run-1");
-            assert!(!request.wait_new_event);
-            assert_eq!(request.history_event_filter_type, Filter::AllEvent as i32);
-            assert!(request.skip_archival);
         }
 
         #[tokio::test]
         async fn the_probe_uses_no_sdk_retries() {
-            let requests = Arc::new(AtomicUsize::new(0));
-            let count = requests.clone();
-            let client = client(move |_| {
-                count.fetch_add(1, Ordering::SeqCst);
-                Err(Status::unavailable("down"))
-            })
-            .await;
-            let run = started_run(client).await;
+            let (result, _, requests) = probe_once(Err(Status::unavailable("down"))).await;
 
-            run.probe().await.expect_err("the probe fails");
+            assert!(
+                matches!(result, Err(WaitFailure::Transient(_))),
+                "{result:?}"
+            );
+            assert_eq!(requests.len(), 1);
+        }
 
-            assert_eq!(requests.load(Ordering::SeqCst), 1);
+        /// The SDK cannot decode a negative history length.
+        #[tokio::test]
+        async fn a_probe_reply_that_cannot_be_decoded_is_a_success() {
+            let reply = DescribeWorkflowExecutionResponse {
+                workflow_execution_info: Some(WorkflowExecutionInfo {
+                    history_length: -1,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+
+            let (result, _, requests) = probe_once(Ok(reply.encode_to_vec())).await;
+
+            result.expect("the server answered");
+            assert_eq!(requests.len(), 1);
         }
 
         /// The SDK pauses are long for `ResourceExhausted`. With its default
         /// retries, one wait is so long that it closes the outage.
         #[tokio::test]
         async fn refused_long_polls_reach_the_limit() {
-            let client = client(|request| {
-                if request.wait_new_event {
-                    Err(Status::resource_exhausted("no long polls"))
-                } else {
-                    Ok(Vec::new())
-                }
-            })
+            let client = client(
+                |_| Err(Status::resource_exhausted("no long polls")),
+                |_| Ok(Vec::new()),
+            )
             .await;
             let config = TemporalRunnerConfig::new("q").with_outage_limit(Duration::from_secs(2));
             let runner = TemporalRunner::new(client, config);
@@ -1528,10 +1539,13 @@ mod tests {
         async fn limit_zero_keeps_the_sdk_retries() {
             let polls = Arc::new(AtomicUsize::new(0));
             let count = polls.clone();
-            let client = client(move |_| match count.fetch_add(1, Ordering::SeqCst) {
-                0..4 => Err(Status::unavailable("try again")),
-                _ => Ok(completed()),
-            })
+            let client = client(
+                move |_| match count.fetch_add(1, Ordering::SeqCst) {
+                    0..4 => Err(Status::unavailable("try again")),
+                    _ => Ok(completed()),
+                },
+                |_| panic!("limit zero sends no probe"),
+            )
             .await;
             let config = TemporalRunnerConfig::new("q").with_outage_limit(Duration::ZERO);
             let runner = TemporalRunner::new(client, config);
@@ -1544,7 +1558,8 @@ mod tests {
 
         #[tokio::test]
         async fn the_limit_is_used_by_each_run_path() {
-            let client = client(|_| Err(Status::unavailable("down"))).await;
+            let down = || Err(Status::unavailable("down"));
+            let client = client(move |_| down(), move |_| down()).await;
             let config = TemporalRunnerConfig::new("q").with_outage_limit(Duration::from_secs(1));
             let live = TemporalRunner::new(client.clone(), config.clone());
             let buffered = TemporalRunner::new(client, config.without_live_events());
