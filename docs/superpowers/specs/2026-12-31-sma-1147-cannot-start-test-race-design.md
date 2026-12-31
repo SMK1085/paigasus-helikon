@@ -38,8 +38,8 @@ process.
 
 1. The limited process has one thread only, so no other thread can allocate after the limit.
 2. The test still fails each time if `cannot_start` makes an allocation that Rust must satisfy,
-   for each size up to 1 MiB. The test of today does not do this for all sizes (see "The memory
-   drain").
+   for each size up to 1 MiB. The test of today does not guarantee this for all sizes (see "The
+   memory drain").
 3. The reason for the design is in the code, so a later change does not remove it.
 4. The doc comment of `cannot_start` is exact about the glibc call.
 
@@ -140,6 +140,10 @@ cache of each thread (tcache) has one list for each chunk size in steps of 16 by
 bytes. `malloc` does not split a chunk from that cache for a smaller request. So a free chunk of,
 for example, 64 bytes can stay available, and a 50-byte allocation in `cannot_start` can then
 succeed. The test of today has this gap too.
+
+The measurement did not show this gap. The test of today, with a 50-byte allocation added to
+`cannot_start`, failed 200 of 200 runs on each Rust version. So the gap depends on which chunks
+the cache of the test thread has at that moment. The second loop removes that dependency.
 
 Keep the loop of today. After it, add a second loop: for each multiple of 16 from 1040 down to 16,
 call `malloc` until it gives NULL. This empties each list of the cache.
