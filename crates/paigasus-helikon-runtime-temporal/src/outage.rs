@@ -10,6 +10,7 @@ use temporalio_client::errors::{WorkflowGetResultError, WorkflowInteractionError
 use temporalio_client::tonic::Code;
 use tokio::time::Instant;
 
+use crate::claim_check::error::has_transient_store_error;
 use crate::error::{OutcomeUnknownReason, RunOutcomeUnknown};
 use crate::live::WorkflowRun;
 use crate::payloads::DurableRunOutcome;
@@ -69,6 +70,10 @@ pub(crate) fn classify_result(err: &WorkflowGetResultError) -> WaitFailure {
         }
         WorkflowGetResultError::NotFound(_) => WaitFailure::NotFound(err.to_string()),
         WorkflowGetResultError::Rpc(status) => classify_code(status.code(), err.to_string()),
+        // The claim-check codec of the client could not reach its blob store.
+        WorkflowGetResultError::PayloadConversion(_) if has_transient_store_error(err) => {
+            WaitFailure::Transient(err.to_string())
+        }
         // `WorkflowGetResultError` is `#[non_exhaustive]`.
         _ => WaitFailure::Unreadable(err.to_string()),
     }
@@ -337,6 +342,7 @@ mod tests {
     use temporalio_common::error::{ApplicationFailure, IncomingError};
 
     use super::*;
+    use crate::claim_check::error::{Cause, ClaimCheckError, Operation};
     use crate::live::{CancelFailure, QueryFailure};
     use crate::payloads::{LiveEventsPage, RunStatusPayload};
 
@@ -685,6 +691,28 @@ mod tests {
         let run = Script::new([transient()], ok()).probes([transient()], ok());
         run.wait(Duration::MAX).await.expect("the run is Ok");
         assert_eq!(run.sdk_retries(), [false, false]);
+    }
+
+    #[test]
+    fn a_transient_store_error_of_the_result_is_transient() {
+        let sort = |error| classify_result(&WorkflowGetResultError::PayloadConversion(error));
+        let wrap = |cause| {
+            let error = ClaimCheckError::new(Operation::Get, None, cause);
+            PayloadConversionError::EncodingError(Box::new(error))
+        };
+
+        assert!(matches!(
+            sort(wrap(Cause::Timeout)),
+            WaitFailure::Transient(_)
+        ));
+        assert!(matches!(
+            sort(wrap(Cause::Missing)),
+            WaitFailure::Unreadable(_)
+        ));
+        assert!(matches!(
+            sort(PayloadConversionError::WrongEncoding),
+            WaitFailure::Unreadable(_)
+        ));
     }
 
     #[test]

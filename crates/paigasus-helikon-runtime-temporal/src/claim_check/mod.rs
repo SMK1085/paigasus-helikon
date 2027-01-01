@@ -2,7 +2,7 @@
 //! history holds only a small reference to it.
 
 mod codec;
-mod error;
+pub(crate) mod error;
 mod fs_store;
 mod store;
 

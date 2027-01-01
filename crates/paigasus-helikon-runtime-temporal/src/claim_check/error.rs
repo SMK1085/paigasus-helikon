@@ -101,3 +101,35 @@ impl fmt::Display for ClaimCheckError {
 }
 
 impl std::error::Error for ClaimCheckError {}
+
+/// `true` if `err`, or one of its sources, is a [`ClaimCheckError`] that
+/// [is transient](ClaimCheckError::is_transient).
+pub(crate) fn has_transient_store_error(err: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(err), |e| e.source()).any(|e| {
+        e.downcast_ref::<ClaimCheckError>()
+            .is_some_and(ClaimCheckError::is_transient)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use temporalio_client::errors::WorkflowGetResultError;
+    use temporalio_common::data_converters::PayloadConversionError;
+
+    use super::*;
+
+    #[test]
+    fn the_source_chain_is_searched() {
+        let transient = ClaimCheckError::new(Operation::Get, None, Cause::Store);
+        let permanent = ClaimCheckError::new(Operation::Get, None, Cause::Integrity);
+        let wrap = |e: ClaimCheckError| PayloadConversionError::EncodingError(Box::new(e));
+        assert!(has_transient_store_error(&wrap(transient.clone())));
+        assert!(has_transient_store_error(
+            &WorkflowGetResultError::PayloadConversion(wrap(transient))
+        ));
+        assert!(!has_transient_store_error(&wrap(permanent)));
+        assert!(!has_transient_store_error(
+            &PayloadConversionError::WrongEncoding
+        ));
+    }
+}
