@@ -25,10 +25,19 @@ escalation when memories and their anchors miss:
 
     entire brain query --source history "<question>" --json
 
-Reuse useful code locations from the brief. Use Brain retrieval for previous
-decisions, attempts, documentation, and durable memories - Brain's episodic record
-of what was decided, what went wrong before, and what must stay true. Record one
-when you learn something durable that the code does not already state:
+Reuse useful code locations from the brief.
+
+When you confirm why an approach failed, record the cause and any verified fix.
+For a decision, record why you chose or rejected the approach.
+Include what would change the decision if you know it.
+For a new constraint, state when it applies and what breaks if you ignore it.
+Save each new lesson and its reason after the final commit and before you push.
+If you do not commit, save new lessons before your final answer.
+
+Use the memories you already retrieved. If a memory covers the same lesson,
+skip it. Skip progress reports, guesses, temporary errors, and details
+obvious from the code. If you learned nothing new and durable, save nothing.
+Use the following command for each distinct lesson.
 
     entire brain remember "<memory>" --path <category.subcategory.type> --json
 
