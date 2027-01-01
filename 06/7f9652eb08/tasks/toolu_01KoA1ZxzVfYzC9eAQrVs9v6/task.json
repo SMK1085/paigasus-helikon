@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01KoA1ZxzVfYzC9eAQrVs9v6",
+  "agent_id": "a9149459e5809b40e",
+  "subagent_type": "feature-factory:slop-reviewer",
+  "task_description": "Slop re-review SMA-544",
+  "token_usage": {
+    "input_tokens": 6,
+    "cache_creation_tokens": 54491,
+    "cache_read_tokens": 70738,
+    "output_tokens": 2882,
+    "api_call_count": 3
+  },
+  "started_at": "2027-01-01T21:11:08.517995706Z",
+  "completed_at": "2027-01-01T21:11:33.4615171Z"
+}

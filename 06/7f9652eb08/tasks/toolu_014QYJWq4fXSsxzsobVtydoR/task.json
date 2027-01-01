@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_014QYJWq4fXSsxzsobVtydoR",
+  "agent_id": "a1eb805a87ab1a922",
+  "subagent_type": "general-purpose",
+  "task_description": "Whole-branch review SMA-544",
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 107228,
+    "cache_read_tokens": 331066,
+    "output_tokens": 7222,
+    "api_call_count": 5
+  },
+  "started_at": "2027-01-01T21:08:52.634766995Z",
+  "completed_at": "2027-01-01T21:10:34.099445956Z"
+}

@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "067f9652eb08",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-544-litellm-provider-hardening-redact_endpoint",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-litellm/src/transport.rs",
+    "crates/paigasus-helikon-providers-litellm/tests/litellm_wire.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/06/7f9652eb08/0/metadata.json",
+      "transcript": "/06/7f9652eb08/0/full.jsonl",
+      "compact_transcript": "/06/7f9652eb08/0/transcript.jsonl",
+      "content_hash": "/06/7f9652eb08/0/content_hash.txt",
+      "prompt": "/06/7f9652eb08/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 19297,
+    "cache_read_tokens": 2884282,
+    "output_tokens": 7230,
+    "api_call_count": 12,
+    "subagent_tokens": {
+      "input_tokens": 26,
+      "cache_creation_tokens": 230944,
+      "cache_read_tokens": 594307,
+      "output_tokens": 13555,
+      "api_call_count": 13
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 163,
+    "layers": {
+      "betterleaks": 114,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 24,
+      "credentialed_uri": 63,
+      "entropy": 21,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
