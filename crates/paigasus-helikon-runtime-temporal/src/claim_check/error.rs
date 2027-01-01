@@ -12,7 +12,6 @@ use super::BlobKey;
 pub(crate) enum Operation {
     Put,
     Get,
-    #[expect(dead_code, reason = "the store verification is the caller")]
     Verify,
     Parse,
 }
@@ -32,7 +31,6 @@ impl fmt::Display for Operation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cause {
     Store,
-    #[expect(dead_code, reason = "the time limit of a store call is the caller")]
     Timeout,
     Missing,
     Integrity,
