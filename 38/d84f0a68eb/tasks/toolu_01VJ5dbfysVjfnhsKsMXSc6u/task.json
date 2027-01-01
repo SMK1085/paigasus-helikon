@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01VJ5dbfysVjfnhsKsMXSc6u",
+  "agent_id": "aaf965ed5410e406c",
+  "subagent_type": "general-purpose",
+  "task_description": "Review Task 6 (docs accuracy)",
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 111686,
+    "cache_read_tokens": 469464,
+    "output_tokens": 10966,
+    "api_call_count": 6
+  },
+  "started_at": "2027-01-01T18:25:25.428173638Z",
+  "completed_at": "2027-01-01T18:26:35.357879944Z"
+}
