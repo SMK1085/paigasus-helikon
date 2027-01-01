@@ -7,9 +7,31 @@
 /// Default request path appended to the configured base URL.
 pub(crate) const DEFAULT_CHAT_PATH: &str = "/v1/chat/completions";
 
-/// A `base_url` that could not be turned into a request endpoint.
-#[derive(Debug)]
-pub(crate) struct UrlError;
+/// Why a `base_url` could not be turned into a request endpoint.
+///
+/// Carries no part of the input. A rejected base URL can hold a credential
+/// (userinfo, or a key in the query), so only [`UrlError::reason`]'s fixed
+/// text may reach an error message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UrlError {
+    /// The input is not an absolute URL.
+    Unparseable,
+    /// The scheme is not `http` or `https`.
+    UnsupportedScheme,
+    /// The URL carries a query string or a fragment.
+    QueryOrFragment,
+}
+
+impl UrlError {
+    /// Fixed text for [`BuildError::InvalidBaseUrl`](crate::BuildError::InvalidBaseUrl).
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::Unparseable => "not a valid URL",
+            Self::UnsupportedScheme => "it must start with http:// or https://",
+            Self::QueryOrFragment => "a query string or fragment is not allowed",
+        }
+    }
+}
 
 /// Resolve `base_url` + `path` into an absolute endpoint URL.
 ///
@@ -39,13 +61,13 @@ pub(crate) struct UrlError;
 /// delete an operator's explicit `v1` segment regardless of what `path` asked
 /// for.
 pub(crate) fn normalise_endpoint(base_url: &str, path: &str) -> Result<String, UrlError> {
-    let mut url = reqwest::Url::parse(base_url).map_err(|_| UrlError)?;
+    let mut url = reqwest::Url::parse(base_url).map_err(|_| UrlError::Unparseable)?;
 
     if !matches!(url.scheme(), "http" | "https") {
-        return Err(UrlError);
+        return Err(UrlError::UnsupportedScheme);
     }
     if url.query().is_some() || url.fragment().is_some() {
-        return Err(UrlError);
+        return Err(UrlError::QueryOrFragment);
     }
 
     let mut segments: Vec<String> = url
@@ -65,7 +87,8 @@ pub(crate) fn normalise_endpoint(base_url: &str, path: &str) -> Result<String, U
     segments.extend(path_segments);
 
     {
-        let mut segs = url.path_segments_mut().map_err(|_| UrlError)?;
+        // Cannot fail: an http(s) URL always has a host, so it is a base.
+        let mut segs = url.path_segments_mut().map_err(|_| UrlError::Unparseable)?;
         segs.clear();
         for seg in &segments {
             segs.push(seg);
@@ -141,6 +164,41 @@ mod tests {
     #[test]
     fn rejects_unparseable_input() {
         assert!(norm("not a url").is_err());
+    }
+
+    #[test]
+    fn each_rejection_has_its_own_reason() {
+        assert_eq!(norm("not a url").unwrap_err(), UrlError::Unparseable);
+        assert_eq!(
+            norm("http://gw:notaport").unwrap_err(),
+            UrlError::Unparseable
+        );
+        assert_eq!(
+            norm("localhost:4000").unwrap_err(),
+            UrlError::UnsupportedScheme
+        );
+        assert_eq!(norm("ftp://gw").unwrap_err(), UrlError::UnsupportedScheme);
+        assert_eq!(
+            norm("http://gw/x?k=1").unwrap_err(),
+            UrlError::QueryOrFragment
+        );
+        assert_eq!(
+            norm("http://gw/x#f").unwrap_err(),
+            UrlError::QueryOrFragment
+        );
+    }
+
+    #[test]
+    fn reason_text_is_fixed() {
+        assert_eq!(UrlError::Unparseable.reason(), "not a valid URL");
+        assert_eq!(
+            UrlError::UnsupportedScheme.reason(),
+            "it must start with http:// or https://"
+        );
+        assert_eq!(
+            UrlError::QueryOrFragment.reason(),
+            "a query string or fragment is not allowed"
+        );
     }
 
     #[test]

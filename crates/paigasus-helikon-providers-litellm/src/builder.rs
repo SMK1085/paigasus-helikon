@@ -68,28 +68,21 @@ fn is_secret_header(name: &str) -> bool {
 /// A basic-auth-fronted LiteLLM proxy (`http://admin:s3cret@litellm:4000`)
 /// is a supported deployment shape — `normalise_endpoint` doesn't reject
 /// userinfo, and reqwest honours it — so the credential must be stripped
-/// here rather than assumed absent. Falls back to the raw string if
-/// `endpoint` doesn't reparse.
+/// here rather than assumed absent.
 ///
-/// Two call sites, two different guarantees about that fallback: [`Config`]'s
-/// `Debug` impl calls this on an already-`normalise_endpoint`d string, which
-/// always reparses (it came from that function's own `Url::to_string()`).
-/// `build()`'s `InvalidBaseUrl` error path calls this on the *raw,
-/// unvalidated* `base_url` input — which may be genuinely unparseable (e.g.
-/// `"not a url"`) — precisely because that input already failed
-/// `normalise_endpoint`. The fallback exists for that second case: it cannot
-/// panic on unparseable input (`Url::parse` returns `Result`, never panics),
-/// and a string with no parseable userinfo has no credential to leak in the
-/// first place, so returning it verbatim is safe.
+/// The one caller, [`Config`]'s `Debug` impl, passes an endpoint that
+/// `normalise_endpoint` produced, which always reparses and always has a
+/// host. Any other input gets `<redacted>`: a string that does not parse, or
+/// a URL whose userinfo cannot be blanked, is never returned as given.
 fn redact_endpoint(endpoint: &str) -> String {
-    match reqwest::Url::parse(endpoint) {
-        Ok(mut url) => {
-            let _ = url.set_username("");
-            let _ = url.set_password(None);
-            url.to_string()
-        }
-        Err(_) => endpoint.to_owned(),
+    const REDACTED: &str = "<redacted>";
+    let Ok(mut url) = reqwest::Url::parse(endpoint) else {
+        return REDACTED.to_owned();
+    };
+    if url.set_username("").is_err() || url.set_password(None).is_err() {
+        return REDACTED.to_owned();
     }
+    url.to_string()
 }
 
 /// `Debug` view of [`Extras`] that shows key names/counts, not values.
@@ -154,11 +147,10 @@ pub enum BuildError {
     /// `base_url` was unparseable, used a scheme other than http/https, or
     /// carried a query string or fragment.
     ///
-    /// The carried string has any URL userinfo (`user:pass@…`) redacted —
-    /// `redact_endpoint` is applied to the raw `base_url` input before it is
-    /// stored here, so a basic-auth-fronted proxy URL that was rejected for
-    /// an unrelated reason (e.g. a query string) does not leak its password
-    /// into an error a caller will log.
+    /// The carried string is a fixed reason for the rejection. It never
+    /// contains any part of the `base_url` input, because a rejected URL can
+    /// hold a credential (userinfo, or a key in the query string) and a
+    /// caller will log this error.
     #[error("invalid base URL: {0}")]
     InvalidBaseUrl(String),
     /// `.extra_body()` set a key the provider computes per-request.
@@ -199,7 +191,9 @@ impl std::fmt::Debug for LiteLlmModelBuilder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LiteLlmModelBuilder")
             .field("model_id", &self.model_id)
-            .field("base_url", &self.base_url)
+            // Never the value: a base URL can carry userinfo or a key in
+            // its query, and it is not validated until `build()`.
+            .field("base_url", &self.base_url.as_ref().map(|_| "<redacted>"))
             .field("chat_path", &self.chat_path)
             .field(
                 "auth",
@@ -347,7 +341,7 @@ impl LiteLlmModelBuilder {
             .ok_or(BuildError::MissingBaseUrl)?;
 
         let endpoint = normalise_endpoint(&base, &self.chat_path)
-            .map_err(|_| BuildError::InvalidBaseUrl(redact_endpoint(&base)))?;
+            .map_err(|e| BuildError::InvalidBaseUrl(e.reason().to_owned()))?;
 
         // Auth: explicit wins; empty/whitespace is treated as absent so we
         // never emit a malformed `Bearer ` header, and so an
@@ -515,9 +509,7 @@ mod tests {
     }
 
     /// `BuildError::InvalidBaseUrl` must not leak a basic-auth password from
-    /// a rejected `base_url` — the crate redacts endpoint credentials
-    /// everywhere else (`Config`'s `Debug` impl), and a caller logging this
-    /// error must get the same guarantee.
+    /// a rejected `base_url`: a caller will log this error.
     #[test]
     fn invalid_base_url_error_redacts_userinfo_credentials() {
         let _g = env_lock().lock().unwrap();
@@ -539,17 +531,72 @@ mod tests {
         );
     }
 
-    /// `redact_endpoint`'s fallback branch (raw string, unparseable input)
-    /// must not panic when reached via the `InvalidBaseUrl` path — unlike
-    /// `Config`'s `Debug` impl, which only ever calls it on an
-    /// already-`normalise_endpoint`d string, `build()` calls it on the raw,
-    /// unvalidated `base_url`, which can be genuinely unparseable.
+    /// A `base_url` that does not parse at all gives `InvalidBaseUrl`, not a
+    /// panic.
     #[test]
     fn invalid_base_url_error_does_not_panic_on_unparseable_input() {
         let _g = env_lock().lock().unwrap();
         clear_env();
         let err = b().base_url("not a url").build().unwrap_err();
         assert!(matches!(err, BuildError::InvalidBaseUrl(_)));
+    }
+
+    /// No part of a rejected `base_url` may reach the error: not the
+    /// userinfo, not the host, not a query or fragment. Each message is one
+    /// of three fixed texts.
+    #[test]
+    fn invalid_base_url_error_never_contains_the_input() {
+        let _g = env_lock().lock().unwrap();
+        clear_env();
+        let cases = [
+            (
+                "admin:s3cret@gw:4000",
+                "invalid base URL: it must start with http:// or https://",
+            ),
+            // No colon, so no scheme: `Url::parse` fails.
+            ("sk-live@gw", "invalid base URL: not a valid URL"),
+            (
+                "http://admin:s3cret@gw:notaport",
+                "invalid base URL: not a valid URL",
+            ),
+            (
+                "http://gw:4000/x?api_key=sk-live",
+                "invalid base URL: a query string or fragment is not allowed",
+            ),
+            (
+                "http://gw/x#sk-live",
+                "invalid base URL: a query string or fragment is not allowed",
+            ),
+        ];
+        for (input, expected) in cases {
+            let err = b().base_url(input).build().unwrap_err();
+            assert_eq!(err.to_string(), expected, "input: {input}");
+            let dbg = format!("{err:?}");
+            for part in ["admin", "s3cret", "gw", "sk-live"] {
+                assert!(!dbg.contains(part), "`{part}` leaked into {dbg}");
+            }
+        }
+    }
+
+    #[test]
+    fn redact_endpoint_fails_closed() {
+        // Does not parse.
+        assert_eq!(redact_endpoint("not a url"), "<redacted>");
+        // Parses, but has no host, so the userinfo setters fail.
+        assert_eq!(redact_endpoint("admin:s3cret@gw:4000"), "<redacted>");
+    }
+
+    #[test]
+    fn builder_debug_never_contains_the_base_url() {
+        let dbg = format!(
+            "{:?}",
+            b().base_url("http://admin:s3cret@gw:4000/x?k=sk-live")
+        );
+        for part in ["admin", "s3cret", "gw", "sk-live"] {
+            assert!(!dbg.contains(part), "`{part}` leaked into {dbg}");
+        }
+        assert!(dbg.contains("<redacted>"), "{dbg}");
+        assert!(format!("{:?}", b()).contains("base_url: None"));
     }
 
     #[test]
@@ -732,6 +779,10 @@ mod tests {
         assert!(
             !dbg.contains("admin"),
             "endpoint userinfo username leaked into Debug: {dbg}"
+        );
+        assert!(
+            dbg.contains("http://p:4000/v1/chat/completions"),
+            "a valid endpoint must stay readable in Debug: {dbg}"
         );
         assert!(
             !dbg.contains("sk-passthrough-secret"),
