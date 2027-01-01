@@ -149,7 +149,11 @@ arbitrary proxy; set `LITELLM_TEST_MODEL` to one of its model names and run
 that test by name. The other tests need the deployments of the fixture config.
 
 ```bash
-cargo test -p paigasus-helikon-providers-litellm --test live live_streaming_turn_ends_with_finish_after_usage -- --ignored
+LITELLM_API_BASE=https://litellm.example.com \
+LITELLM_API_KEY=<your proxy key> \
+LITELLM_TEST_MODEL=<a model name on that proxy> \
+HELIKON_REQUIRE_LITELLM=1 \
+  cargo test -p paigasus-helikon-providers-litellm --test live live_streaming_turn_ends_with_finish_after_usage -- --ignored
 ```
 
 The mock deployments cannot cover streaming tool-call `index`, reasoning

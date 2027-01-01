@@ -2,25 +2,29 @@
 //! with `-- --ignored`, matching the sibling live suites (e.g.
 //! `paigasus-helikon-providers-gemini/tests/live.rs`).
 //!
-//! Env-gated: set `LITELLM_API_BASE` (and optionally `LITELLM_API_KEY`) to
-//! run. Loud-skips otherwise so `cargo test -- --ignored` stays green without
-//! a proxy. Set `HELIKON_REQUIRE_LITELLM=1` to turn that skip into a hard
-//! failure — the `litellm-it` job in `.github/workflows/integration.yml` sets
-//! it, since a skipped test *passes* and `cargo test` captures a passing
-//! test's output, so without the flag a job that never reached a proxy is
-//! indistinguishable from a green one (mirrors `HELIKON_REQUIRE_TEMPORAL` in
+//! Env-gated: set `LITELLM_API_BASE` to run, and `LITELLM_API_KEY` when the
+//! proxy enforces a key. Loud-skips otherwise so `cargo test -- --ignored`
+//! stays green without a proxy. Set `HELIKON_REQUIRE_LITELLM=1` to turn that
+//! skip into a hard failure — the `litellm-it` job in
+//! `.github/workflows/integration.yml` sets it, since a skipped test *passes*
+//! and `cargo test` captures a passing test's output, so without the flag a
+//! job that never reached a proxy is indistinguishable from a green one
+//! (mirrors `HELIKON_REQUIRE_TEMPORAL` in
 //! `paigasus-helikon-runtime-temporal/tests/temporal_live.rs`).
 //!
-//! A keyless rig is enough — LiteLLM `mock_response` deployments serve real
+//! No provider key is needed — LiteLLM `mock_response` deployments serve real
 //! streaming SSE with a fake upstream key. The suite is written for the proxy
-//! config in `tests/fixtures/litellm-it-config.yaml`. Only
+//! config in `tests/fixtures/litellm-it-config.yaml`, which sets a
+//! `master_key`: `LITELLM_API_KEY` must equal it. Only
 //! `live_streaming_turn_ends_with_finish_after_usage` honours
 //! `LITELLM_TEST_MODEL`; the other tests need the fixture's deployments.
 
+mod common;
+
+use std::time::Duration;
+
 use futures_util::StreamExt;
-use paigasus_helikon_core::{
-    CancellationToken, ContentPart, Item, Model, ModelError, ModelEvent, ModelRequest,
-};
+use paigasus_helikon_core::{CancellationToken, Model, ModelError, ModelEvent};
 use paigasus_helikon_providers_litellm::{LiteLlmModel, LiteLlmModelBuilder};
 
 /// Returns the configured proxy base URL, or prints a loud skip message and
@@ -59,22 +63,29 @@ fn builder(base: &str, deployment: &str) -> LiteLlmModelBuilder {
     LiteLlmModel::chat(deployment).base_url(base)
 }
 
+/// The slowest mock, the rate limit, answers in about 5 s.
+const TURN_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Sends one user message and collects the events. Returns the first error,
 /// whether it comes from `invoke()` or from a stream item.
+///
+/// Panics after [`TURN_TIMEOUT`]: the provider's client has no overall request
+/// timeout, so a proxy that accepts the connection and never answers would
+/// otherwise hang the test.
 async fn run_turn(model: &LiteLlmModel) -> Result<Vec<ModelEvent>, ModelError> {
-    let mut req = ModelRequest::new();
-    req.messages = vec![Item::UserMessage {
-        content: vec![ContentPart::Text {
-            text: "say hi".into(),
-        }],
-    }];
-
-    let mut s = model.invoke(req, CancellationToken::new()).await?;
-    let mut evs = Vec::new();
-    while let Some(ev) = s.next().await {
-        evs.push(ev?);
-    }
-    Ok(evs)
+    let turn = async {
+        let mut s = model
+            .invoke(common::request(), CancellationToken::new())
+            .await?;
+        let mut evs = Vec::new();
+        while let Some(ev) = s.next().await {
+            evs.push(ev?);
+        }
+        Ok(evs)
+    };
+    tokio::time::timeout(TURN_TIMEOUT, turn)
+        .await
+        .expect("the proxy did not finish the turn within TURN_TIMEOUT")
 }
 
 /// Concatenates the text of every `TokenDelta`.
@@ -241,8 +252,7 @@ async fn live_error_envelope_and_call_id_header() {
 
     let mut req = reqwest::Client::new()
         .post(format!("{}/chat/completions", base.trim_end_matches('/')))
-        // A proxy that accepts the connection and never answers must not hang the suite.
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(TURN_TIMEOUT)
         .json(&serde_json::json!({
             "model": "mock-ctxwindow",
             "stream": true,
