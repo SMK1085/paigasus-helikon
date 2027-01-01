@@ -4491,6 +4491,8 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
  "temporalio-client",
  "temporalio-common",
  "temporalio-macros",

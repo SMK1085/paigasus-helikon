@@ -731,6 +731,8 @@ mod activities;
 /// recognized only to produce a named decode error. Private — the envelope
 /// types never cross the public API boundary.
 mod activity_input;
+/// The claim check: large Temporal payloads go to a blob store.
+pub mod claim_check;
 /// The pure durable-loop step machine.
 ///
 /// [`driver::DurableDriver`] wraps [`paigasus_helikon_core::transition`] with

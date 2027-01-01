@@ -30,13 +30,15 @@ thiserror              = { workspace = true }
 tracing                = { workspace = true }
 uuid                   = { workspace = true }
 anyhow                 = { workspace = true }
+prost                  = { workspace = true }
+sha2                   = { workspace = true }
 
 [dev-dependencies]
 tokio        = { workspace = true, features = ["macros", "test-util"] }
 futures-util = { workspace = true }
 schemars     = { workspace = true }
 url          = { workspace = true }
-prost        = { workspace = true }
+tempfile     = { workspace = true }
 
 [lints]
 workspace = true
