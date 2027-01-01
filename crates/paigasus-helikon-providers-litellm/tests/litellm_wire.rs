@@ -11,9 +11,16 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 /// Serializes tests in this binary that mutate the LiteLLM auth env vars,
 /// matching the pattern in `src/builder.rs`'s test module.
 ///
-/// A test that does not hold this lock sets `.api_key(...)` on its builder.
-/// `build()` then reads no auth variable, so the test's input does not depend
-/// on a value that another test in this binary is changing.
+/// Every test except [`no_authorization_header_when_no_key_is_configured`]
+/// sets `.api_key(...)` on its builder. `build()` then reads no auth variable,
+/// so the test's input does not depend on a value that another test in this
+/// binary is changing.
+///
+/// That one test is the only one that changes these variables. It holds the
+/// lock only while it clears and restores them, and it builds its model with
+/// the lock released. A second test that changes these variables could set a
+/// key between the clear and the build, so this test would first have to hold
+/// the lock across both.
 static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 fn env_lock() -> &'static Mutex<()> {
     ENV_LOCK.get_or_init(|| Mutex::new(()))

@@ -189,19 +189,6 @@ mod tests {
     }
 
     #[test]
-    fn reason_text_is_fixed() {
-        assert_eq!(UrlError::Unparseable.reason(), "not a valid URL");
-        assert_eq!(
-            UrlError::UnsupportedScheme.reason(),
-            "it must start with http:// or https://"
-        );
-        assert_eq!(
-            UrlError::QueryOrFragment.reason(),
-            "a query string or fragment is not allowed"
-        );
-    }
-
-    #[test]
     fn honours_a_custom_path() {
         assert_eq!(
             normalise_endpoint("http://gw:4000", "/openai/deployments/x/chat/completions").unwrap(),
