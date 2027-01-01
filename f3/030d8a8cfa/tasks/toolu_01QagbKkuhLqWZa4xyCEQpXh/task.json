@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01QagbKkuhLqWZa4xyCEQpXh",
+  "agent_id": "a8d2996b1665c7e7d",
+  "subagent_type": "general-purpose",
+  "task_description": "Builder check of spec",
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 110270,
+    "cache_read_tokens": 1036165,
+    "output_tokens": 12212,
+    "api_call_count": 13
+  },
+  "started_at": "2027-01-01T16:18:30.694131831Z",
+  "completed_at": "2027-01-01T16:20:46.627255993Z"
+}
