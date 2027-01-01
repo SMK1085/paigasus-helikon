@@ -278,8 +278,6 @@ async fn recover<R: WorkflowRun + ?Sized>(
     outage: &mut Outage,
     mut failure: WaitFailure,
 ) -> Result<(), RunError> {
-    // After a store failure, a good probe does not tell that the server was away.
-    let server_started = counts_as_server_outage(&failure);
     loop {
         match failure {
             WaitFailure::Ended(_) | WaitFailure::Unreadable(_) => {
@@ -318,7 +316,8 @@ async fn recover<R: WorkflowRun + ?Sized>(
         match tokio::time::timeout(left, probe).await {
             Err(_) => return Err(limit_reached(ids, &failure)),
             Ok(Ok(())) => {
-                if server_started {
+                // After a store failure, a good probe does not tell that the server was away.
+                if counts_as_server_outage(&failure) {
                     outage.note_answer(ids);
                 }
                 return Ok(());
