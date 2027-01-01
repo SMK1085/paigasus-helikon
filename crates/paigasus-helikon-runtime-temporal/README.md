@@ -157,7 +157,7 @@ In step 1, make the codec with `let codec = ClaimCheckCodec::new(store).read_onl
 
 A replay of a workflow runs the codec again for the whole history, with one store call for each offloaded payload, inside one workflow task. Use a fast store close to the workers, and keep runs short enough to replay within the workflow task timeout (10 s by default).
 
-The codec never deletes a blob, so set a lifetime rule on the store that keeps a blob longer than the Temporal retention plus the longest run. A run has no time limit by default, so set `RunConfig::timeout` and use that value in the rule.
+The codec never deletes a blob, so set a lifetime rule on the store that keeps a blob longer than the Temporal retention plus the longest run. A run has no time limit by default, so set `RunConfig::timeout` and use that value in the rule. A workflow reset makes a new run that uses the blobs of the first run again at their first age, so add the age at which you reset a run.
 
 See the [`claim_check` module docs](https://docs.rs/paigasus-helikon-runtime-temporal/latest/paigasus_helikon_runtime_temporal/claim_check/index.html) for the rollback steps, the failure behavior and the limits.
 

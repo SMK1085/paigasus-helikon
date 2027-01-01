@@ -361,6 +361,11 @@ claim check, and to use that value in the rule.
 A deleted blob makes its run impossible to replay and its result
 impossible to read.
 
+A workflow reset makes a new run that uses references of the first run
+again, with no new `put`. Those blobs keep their first age, but the new run
+starts a new retention period. The documents tell an operator who resets
+runs to add the age of a run at its reset to the rule.
+
 ### 5.9 Rollout and rollback
 
 The two-step rollout is mandatory for a fleet that runs now.

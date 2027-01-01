@@ -104,6 +104,11 @@
 //! A deleted blob makes its run impossible to replay and its result impossible
 //! to read.
 //!
+//! A reset of a workflow makes a new run that uses
+//! references of the first run again, with no new `put`. Those blobs keep their
+//! first age, but the new run starts a new retention period. If you reset runs,
+//! add to the rule the age that a run can have when you reset it.
+//!
 //! With [`FsBlobStore`], your lifetime rule must also remove the `.tmp-<uuid>`
 //! files that a `put` that is cut off can leave.
 //!
