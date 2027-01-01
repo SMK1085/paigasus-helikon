@@ -163,3 +163,15 @@ Committed (workspace contains a binary).
 Read .entire/agent-guide.md for this repository's workflow, source inspection, and verification guidance.
 @.entire/agent-guide.md
 <!-- entire-agent:end -->
+<!-- The Entire CLI owns the block below and writes it again on each update. Its
+     placeholder in angle brackets is not HTML, so MD033 is off around it. -->
+<!-- markdownlint-disable MD033 -->
+<!-- entire-brain-remember:begin -->
+When you verify a new decision, failure cause, or constraint, check the earlier Brain results.
+Save each new lesson and its reason after the final commit and before you push.
+If you do not commit, save new lessons before your final answer.
+Skip known facts, routine checks, temporary failures, and inconclusive measurements.
+Use entire brain remember "<lesson and reason>" --path project.development.lesson --json
+Choose a specific three-part path when possible, for example constraints.testing.fixtures.
+<!-- entire-brain-remember:end -->
+<!-- markdownlint-enable MD033 -->
