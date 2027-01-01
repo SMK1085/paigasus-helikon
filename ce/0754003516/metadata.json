@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "ce0754003516",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-460-runtime-temporal-payload-claim-check",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-runtime-temporal/src/outage.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/ce/0754003516/0/metadata.json",
+      "transcript": "/ce/0754003516/0/full.jsonl",
+      "compact_transcript": "/ce/0754003516/0/transcript.jsonl",
+      "content_hash": "/ce/0754003516/0/content_hash.txt",
+      "prompt": "/ce/0754003516/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 8011,
+    "cache_read_tokens": 1275955,
+    "output_tokens": 1963,
+    "api_call_count": 4,
+    "subagent_tokens": {
+      "input_tokens": 10,
+      "cache_creation_tokens": 100555,
+      "cache_read_tokens": 292180,
+      "output_tokens": 7608,
+      "api_call_count": 5
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 89,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 2,
+      "credentialed_uri": 0,
+      "entropy": 87,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
