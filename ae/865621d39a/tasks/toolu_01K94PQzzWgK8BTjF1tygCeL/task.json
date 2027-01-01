@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01K94PQzzWgK8BTjF1tygCeL",
+  "agent_id": "adb84be781a0baaaf",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix the run-wide finished set in the ledger",
+  "token_usage": {
+    "input_tokens": 36,
+    "cache_creation_tokens": 378165,
+    "cache_read_tokens": 2463886,
+    "output_tokens": 28559,
+    "api_call_count": 17
+  },
+  "started_at": "2026-12-31T01:51:41.169022+01:00",
+  "completed_at": "2026-12-31T01:54:41.564323+01:00"
+}
