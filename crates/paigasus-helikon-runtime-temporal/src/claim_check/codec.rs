@@ -548,10 +548,17 @@ mod tests {
         store.lose.store(true, Ordering::SeqCst);
         messages.push(decode(&codec, reference).await.unwrap_err().to_string());
 
-        let bad = reference_with(DATA_SECRET);
-        messages.push(decode(&codec, vec![bad]).await.unwrap_err().to_string());
+        // serde quotes a value of the wrong type in its error, so these two
+        // fail the test if that error reaches the message.
+        for body in [
+            format!("\"{DATA_SECRET}\""),
+            format!(r#"{{"v":"{DATA_SECRET}"}}"#),
+        ] {
+            let bad = reference_with(body);
+            messages.push(decode(&codec, vec![bad]).await.unwrap_err().to_string());
+        }
 
-        assert_eq!(messages.len(), 5);
+        assert_eq!(messages.len(), 6);
         for message in messages {
             for secret in [DATA_SECRET, "STORE-SECRET", "/mnt/private"] {
                 assert!(!message.contains(secret), "{message}");
