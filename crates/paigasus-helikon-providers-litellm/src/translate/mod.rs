@@ -116,12 +116,10 @@ mod tests {
     };
 
     // Every `build()` call in this file sets `.api_key(...)` explicitly.
-    // Without it, an unset key falls through `build()`'s auth resolution to
-    // `std::env::var("LITELLM_API_KEY")` — a bare `getenv`, unsynchronized
-    // with `builder.rs`'s own env-mutating tests, which take `env_lock()`
-    // before `set_var`/`remove_var`. Same test binary, multi-threaded
-    // harness: that's a genuine data race across two test modules, not a
-    // hypothetical one.
+    // Without it, `build()` reads `LITELLM_API_KEY`, which `builder.rs`'s
+    // tests change under `env_lock()` in this same test binary. The standard
+    // library serializes those reads and writes, so this is not a data race,
+    // but the test's input would depend on what another test is doing.
     fn cfg() -> Config {
         crate::LiteLlmModel::chat("prod-fast")
             .base_url("http://p:4000")

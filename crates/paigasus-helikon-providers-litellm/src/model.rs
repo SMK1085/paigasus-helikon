@@ -504,6 +504,7 @@ mod tests {
     fn capabilities_default_to_streaming_and_tools() {
         let m = LiteLlmModel::chat("prod-fast")
             .base_url("http://p:4000")
+            .api_key("sk-test")
             .build()
             .unwrap();
         assert!(m.capabilities().streaming);
@@ -552,6 +553,7 @@ mod tests {
     fn caller_content_type_header_overrides_not_duplicates() {
         let m = LiteLlmModel::chat("prod-fast")
             .base_url("http://p:4000")
+            .api_key("sk-test")
             .header("content-type", "application/json; charset=utf-8")
             .build()
             .unwrap();

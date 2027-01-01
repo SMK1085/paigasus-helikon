@@ -10,6 +10,10 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// Serializes tests in this binary that mutate the LiteLLM auth env vars,
 /// matching the pattern in `src/builder.rs`'s test module.
+///
+/// A test that does not hold this lock sets `.api_key(...)` on its builder.
+/// `build()` then reads no auth variable, so the test's input does not depend
+/// on a value that another test in this binary is changing.
 static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 fn env_lock() -> &'static Mutex<()> {
     ENV_LOCK.get_or_init(|| Mutex::new(()))
@@ -82,6 +86,7 @@ async fn base_url_already_ending_in_v1_does_not_double_the_segment() {
 
     let model = LiteLlmModel::chat("prod-fast")
         .base_url(format!("{}/v1", server.uri()))
+        .api_key("sk-test")
         .build()
         .unwrap();
     drain(&model).await;
@@ -168,6 +173,7 @@ async fn num_retries_is_sent_in_both_body_and_header() {
     let model = LiteLlmModel::chat("prod-fast")
         .base_url(server.uri())
         .num_retries(3)
+        .api_key("sk-test")
         .build()
         .unwrap();
     drain(&model).await;
@@ -193,6 +199,7 @@ async fn custom_headers_are_passed_through() {
     let model = LiteLlmModel::chat("prod-fast")
         .base_url(server.uri())
         .header("x-litellm-tags", "free")
+        .api_key("sk-test")
         .build()
         .unwrap();
     drain(&model).await;
@@ -221,6 +228,7 @@ async fn non_sse_error_response_yields_a_single_classified_error() {
 
     let model = LiteLlmModel::chat("prod-fast")
         .base_url(server.uri())
+        .api_key("sk-test")
         .build()
         .unwrap();
     let mut s = model
@@ -268,6 +276,7 @@ async fn success_status_with_non_sse_content_type_yields_a_single_classified_err
 
     let model = LiteLlmModel::chat("prod-fast")
         .base_url(server.uri())
+        .api_key("sk-test")
         .build()
         .unwrap();
     let mut s = model
@@ -316,6 +325,7 @@ async fn unrelated_error_body_mentioning_context_window_is_not_misclassified() {
 
     let model = LiteLlmModel::chat("prod-fast")
         .base_url(server.uri())
+        .api_key("sk-test")
         .build()
         .unwrap();
     let mut s = model
@@ -358,6 +368,7 @@ async fn rate_limit_carries_retry_after() {
 
     let model = LiteLlmModel::chat("prod-fast")
         .base_url(server.uri())
+        .api_key("sk-test")
         .build()
         .unwrap();
     let mut s = model
@@ -392,6 +403,7 @@ async fn captured_http_error(status: u16, fixture: &str) -> paigasus_helikon_cor
         .await;
     let model = LiteLlmModel::chat("prod-fast")
         .base_url(server.uri())
+        .api_key("sk-test")
         .build()
         .unwrap();
     let mut s = model
