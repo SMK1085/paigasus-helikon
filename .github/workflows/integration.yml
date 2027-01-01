@@ -1,8 +1,9 @@
 name: integration
 
 # Signal-only integration jobs: the live Temporal suite and the AgentCore image
-# gates (SMA-457, both shipped local-only by SMA-332), and the aarch64 namespace
-# sandbox tests (SMA-920).
+# gates (SMA-457, both shipped local-only by SMA-332), the live LiteLLM suite
+# against a local proxy container (SMA-523), and the aarch64 namespace sandbox
+# tests (SMA-920).
 #
 # Deliberately NOT in ci.yml. `temporal-it` is *expected* to flake while it earns
 # promotion to a required check — crash_resume_mid_tool_call aborts a real worker
@@ -21,7 +22,9 @@ on:
     branches: [main]
   pull_request:
   # Nightly, so the flake record accumulates even in weeks when nothing Temporal
-  # changes. Only temporal-it runs on this event — see each job's `decide` step.
+  # changes. temporal-it runs on this event, and so does litellm-it, whose
+  # promotion bar also counts nightlies; os-sandbox-arm runs too, and
+  # agentcore-image opts out — see each job's `decide` step.
   # Per CLAUDE.md: GitHub delays cron under load and disables it after 60 days of
   # repository inactivity, so this is best-effort evidence — a missing run is not
   # a passing run.
@@ -241,6 +244,200 @@ jobs:
         # question a red run raises is "did the server even come up?", and a
         # signal-only job that cannot answer it gets muted rather than fixed.
         run: cat "${RUNNER_TEMP}/temporal-dev-server.log" || echo "(no server log — did install/start fail?)"
+
+  litellm-it:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Do not add a CARGO_* or RUST* variable here.
+    # scripts/check-cargo-profile-env-sync.sh reads the job-level env of every job
+    # in a workflow that uses rust-cache, so one would turn `fmt` red.
+    env:
+      # Never green-by-skip, as HELIKON_REQUIRE_TEMPORAL above: gate() panics
+      # instead of quietly passing when LITELLM_API_BASE is missing.
+      HELIKON_REQUIRE_LITELLM: "1"
+      # LiteLLM 1.116.0, taken 2027-01-01. The tag only names the source; the
+      # digest is what is pulled. Hand-bumped; Dependabot does not track it.
+      LITELLM_IMAGE: ghcr.io/berriai/litellm:main-stable@sha256:3da50b8ad7c69c7188b1da1bde3c42f0b60d87abdf4d931a374e916dfc041c31
+      # A dummy that protects nothing. It must match general_settings.master_key
+      # in the fixture config the proxy loads.
+      LITELLM_MASTER_KEY: sk-litellm-it-not-a-secret
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # dorny/paths-filter has no base on schedule and workflow_dispatch; hence the event
+      # guard here and the `decide` step below.
+      - if: github.event_name == 'push' || github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          filters: |
+            litellm:
+              - 'crates/paigasus-helikon-providers-litellm/**'
+              - 'crates/paigasus-helikon-core/src/**'
+              - 'crates/paigasus-helikon-core/Cargo.toml'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.github/workflows/integration.yml'
+      - id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          MATCHED: ${{ steps.filter.outputs.litellm }}
+        run: |
+          # When the filter step is skipped its outputs are empty, hence :-false.
+          if [ "${EVENT}" = "workflow_dispatch" ] || [ "${EVENT}" = "schedule" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=${MATCHED:-false}" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.decide.outputs.run != 'true'
+        run: echo "No LiteLLM-related changes; nothing to run."
+      # Every remaining step is guarded at STEP level, not with a job-level `if:`.
+      - if: steps.decide.outputs.run == 'true'
+        # dtolnay/rust-toolchain: SHA-pinned to master; the `toolchain:` input
+        # below is mandatory, not stylistic -- see CLAUDE.md.
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      # No rust-cache: a cold build of one provider crate's tests is acceptable for
+      # a non-required job, and the cache budget is fixed (SMA-618).
+      - if: steps.decide.outputs.run == 'true'
+        id: build
+        # Apart from the suite, so that a compile error is a red build and not a red
+        # suite, and the suite's wall-clock is test time only.
+        name: Build the live LiteLLM suite
+        run: cargo test -p paigasus-helikon-providers-litellm --test live --no-run
+      - if: steps.decide.outputs.run == 'true'
+        id: pull
+        name: Pull the LiteLLM image
+        # The only retry in this job: a registry hiccup says nothing about LiteLLM.
+        run: |
+          set -euo pipefail
+          pulled=false
+          for attempt in 1 2 3; do
+            if docker pull "$LITELLM_IMAGE"; then pulled=true; break; fi
+            echo "pull attempt $attempt failed; retrying in 5s"; sleep 5
+          done
+          if [ "$pulled" != true ]; then
+            echo "::error::could not pull $LITELLM_IMAGE after 3 tries"
+            exit 1
+          fi
+      - if: steps.decide.outputs.run == 'true'
+        id: proxy
+        name: Start the LiteLLM proxy
+        # `docker run`, not `services:`: a service container starts before checkout,
+        # so it cannot mount the config file from the repository.
+        # LITELLM_LOCAL_MODEL_COST_MAP stops the proxy from fetching its model cost
+        # map at startup, so the pinned image behaves the same on every run.
+        run: |
+          fail() {
+            echo "::error::$1"
+            docker logs litellm || true
+            exit 1
+          }
+          docker run -d --pull=never --name litellm -p 127.0.0.1:4000:4000 \
+            -e LITELLM_LOCAL_MODEL_COST_MAP=True \
+            -v "${GITHUB_WORKSPACE}/crates/paigasus-helikon-providers-litellm/tests/fixtures/litellm-it-config.yaml:/app/config.yaml:ro" \
+            "$LITELLM_IMAGE" --config /app/config.yaml --port 4000 \
+            || fail "docker run could not start the LiteLLM proxy"
+          ready=false
+          for i in $(seq 1 60); do
+            if curl -sf --max-time 5 http://127.0.0.1:4000/health/liveliness > /dev/null; then
+              ready=true
+              break
+            fi
+            # A container that has exited will never answer: stop waiting.
+            if [ "$(docker inspect -f '{{.State.Running}}' litellm)" != "true" ]; then
+              break
+            fi
+            sleep 2
+          done
+          [ "$ready" = true ] || fail "the LiteLLM proxy did not become live (exited, or not ready after 60 polls)"
+          # Liveliness says the process is up; only the model list says it loaded the config.
+          curl -sf --max-time 10 -H "Authorization: Bearer ${LITELLM_MASTER_KEY}" \
+            http://127.0.0.1:4000/v1/models | grep -q '"mock-fast"' \
+            || fail "the proxy is live but /v1/models does not list mock-fast — was the config loaded?"
+          echo "LiteLLM proxy ready"
+      - if: steps.decide.outputs.run == 'true'
+        id: suite
+        name: Run the live LiteLLM suite
+        timeout-minutes: 10
+        env:
+          # 127.0.0.1, not localhost, for the same dual-stack reason as temporal-it.
+          LITELLM_API_BASE: http://127.0.0.1:4000
+          LITELLM_API_KEY: ${{ env.LITELLM_MASTER_KEY }}
+        run: |
+          # A single attempt, as in temporal-it: this job is signal-only to measure
+          # how often it flakes, and a retry loop would erase that evidence.
+          # --include-ignored, not --ignored: if someone removes #[ignore] from the
+          # tests, --ignored would run zero of them and pass.
+          start=$(date +%s)
+          set +e
+          cargo test -p paigasus-helikon-providers-litellm --test live -- --include-ignored
+          status=$?
+          set -e
+          echo "duration_s=$(( $(date +%s) - start ))" >> "$GITHUB_OUTPUT"
+          exit "${status}"
+      - if: steps.decide.outputs.run == 'true'
+        id: guard
+        name: Self-test the never-green-by-skip guard
+        # LITELLM_API_BASE is scoped to the suite step above, so it is absent here
+        # and every test MUST fail. "The command failed" is not enough: no test
+        # may pass, and each failed test must fail with gate()'s panic, or a test
+        # that skips gate() would go unnoticed. Counting the panics, not just
+        # finding one, stops the other tests from supplying the text for a test
+        # that failed for another reason. No pipe around cargo: the default shell
+        # has no pipefail, so a pipe would hide its exit status.
+        run: |
+          if out=$(cargo test -p paigasus-helikon-providers-litellm --test live -- --include-ignored 2>&1); then
+            printf '%s\n' "$out"
+            echo "::error::HELIKON_REQUIRE_LITELLM=1 with no LITELLM_API_BASE must FAIL, but the suite passed."
+            exit 1
+          fi
+          printf '%s\n' "$out"
+          failed=$(sed -n 's/^test result: FAILED\. 0 passed; \([0-9][0-9]*\) failed;.*/\1/p' <<< "$out")
+          if [ -z "$failed" ]; then
+            echo "::error::no 'test result: FAILED. 0 passed; N failed' line — a live test passed with no LITELLM_API_BASE, or the suite did not run."
+            exit 1
+          fi
+          panics=$(grep -c 'HELIKON_REQUIRE_LITELLM=1 but LITELLM_API_BASE' <<< "$out" || true)
+          if [ "$panics" -ne "$failed" ]; then
+            echo "::error::${failed} tests failed but ${panics} failed with the guard's panic — a live test does not go through gate()."
+            exit 1
+          fi
+          echo "guard OK: all ${failed} live tests fail with the guard's panic when LITELLM_API_BASE is absent"
+      # Keyed on `decide`, not on the suite: the suite runs against mocks, so the
+      # likeliest red is a failed pull or a slow start, and those runs must leave a
+      # record too.
+      - if: always() && steps.decide.outputs.run == 'true'
+        name: Record the run in the job summary
+        env:
+          EVENT: ${{ github.event_name }}
+          BUILD: ${{ steps.build.outcome }}
+          PULL: ${{ steps.pull.outcome }}
+          PROXY: ${{ steps.proxy.outcome }}
+          SUITE: ${{ steps.suite.outcome }}
+          # A run where only the guard fails is red: do not show it as all successes.
+          GUARD: ${{ steps.guard.outcome }}
+          # Empty when the suite was skipped or killed by its timeout.
+          DURATION: ${{ steps.suite.outputs.duration_s || 'n/a' }}
+        run: |
+          # This is the record the promotion decision depends on.
+          {
+            echo "## litellm-it"
+            echo
+            echo "- event: \`${EVENT}\`"
+            echo "- build: **${BUILD}**"
+            echo "- pull: **${PULL}**"
+            echo "- proxy: **${PROXY}**"
+            echo "- suite: **${SUITE}**"
+            echo "- guard: **${GUARD}**"
+            echo "- suite wall-clock (s): ${DURATION}"
+            echo "- image: \`${LITELLM_IMAGE}\`"
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+      - if: always() && (steps.proxy.outcome == 'failure' || steps.suite.outcome == 'failure')
+        name: Dump the proxy log
+        run: docker logs litellm || echo "(no proxy log — did the container start?)"
 
   agentcore-image:
     # Native arm64 is mandatory, not a preference: the Dockerfile hardcodes

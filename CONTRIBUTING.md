@@ -293,7 +293,7 @@ cargo msrv --path crates/paigasus-helikon-core verify -- \
 
 The [MSRV](#msrv) section explains this command.
 
-To exercise the OpenAI provider against the real API, set `OPENAI_API_KEY` and run `cargo test -p paigasus-helikon-providers-openai -- --ignored`. Those `--ignored` provider tests are not part of CI. The other env-gated live suites are: `.github/workflows/integration.yml` runs the Temporal integration suite (`temporal-it`, with `HELIKON_REQUIRE_TEMPORAL=1` so a missing server fails the job instead of skipping silently) and the AgentCore image size/cold-start gates (`agentcore-image`, on an arm64 runner) as signal-only, non-required jobs. See CLAUDE.md's CI section for the promotion bar.
+To exercise the OpenAI provider against the real API, set `OPENAI_API_KEY` and run `cargo test -p paigasus-helikon-providers-openai -- --ignored`. Those `--ignored` provider tests are not part of CI. The other env-gated live suites are: `.github/workflows/integration.yml` runs the Temporal integration suite (`temporal-it`, with `HELIKON_REQUIRE_TEMPORAL=1` so a missing server fails the job instead of skipping silently), the LiteLLM provider's live suite (`litellm-it`, with `HELIKON_REQUIRE_LITELLM=1`; it needs no API key, because the job starts a local LiteLLM proxy that has only `mock_response` deployments) and the AgentCore image size/cold-start gates (`agentcore-image`, on an arm64 runner) as signal-only, non-required jobs. To run the LiteLLM suite locally, see "Live suite" in the [crate README](crates/paigasus-helikon-providers-litellm/README.md#live-suite). For the promotion bar, see [`docs/runbooks/ci-architecture.md`](docs/runbooks/ci-architecture.md) → "integration.yml — the signal-only tier".
 
 ## Supply-chain security
 
