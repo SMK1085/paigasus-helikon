@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01C5hzDMF9nA33EQsChutCWr",
+  "agent_id": "ac5ef4747b9b5a2f1",
+  "subagent_type": "general-purpose",
+  "task_description": "Implement Task 1: blob store types",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 79857,
+    "cache_read_tokens": 466723,
+    "output_tokens": 7863,
+    "api_call_count": 8
+  },
+  "started_at": "2027-01-01T17:57:34.845480062Z",
+  "completed_at": "2027-01-01T18:00:58.055225052Z"
+}
