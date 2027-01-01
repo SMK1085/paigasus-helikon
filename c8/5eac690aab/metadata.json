@@ -1,0 +1,42 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "c85eac690aab",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-460-runtime-temporal-payload-claim-check",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/paigasus-helikon-runtime-temporal/README.md",
+    "crates/paigasus-helikon-runtime-temporal/src/claim_check/mod.rs",
+    "docs/superpowers/specs/2027-01-01-sma-460-claim-check-codec-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/c8/5eac690aab/0/metadata.json",
+      "transcript": "/c8/5eac690aab/0/full.jsonl",
+      "compact_transcript": "/c8/5eac690aab/0/transcript.jsonl",
+      "content_hash": "/c8/5eac690aab/0/content_hash.txt",
+      "prompt": "/c8/5eac690aab/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 28,
+    "cache_creation_tokens": 17429,
+    "cache_read_tokens": 3980153,
+    "output_tokens": 9026,
+    "api_call_count": 12
+  },
+  "redaction": {
+    "replacements": 91,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 2,
+      "credentialed_uri": 0,
+      "entropy": 89,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
