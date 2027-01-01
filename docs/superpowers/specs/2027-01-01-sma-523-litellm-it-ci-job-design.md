@@ -148,7 +148,7 @@ New job `litellm-it` in `integration.yml`, after `temporal-it`. It copies
       printed; no pipe into `tee` or `grep`, because the default `run:` shell
       has no `pipefail` and a pipe would hide cargo's exit status.
   12. **Job summary** (`if: always() && steps.decide.outputs.run == 'true'`):
-      event, the outcomes of `build`, `pull`, `proxy` and `suite`, the suite
+      event, the outcomes of `build`, `pull`, `proxy`, `suite` and `guard`, the suite
       wall-clock, and the image reference. It is keyed on `decide`, not on
       the suite, because this suite is deterministic mocks: the likeliest red
       is a failed pull or a slow start, and those runs must leave a record
