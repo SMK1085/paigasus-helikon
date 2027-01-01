@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "a666dce85e7b",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-523-add-a-signal-only-litellm-it-ci-job-using-a",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-litellm/README.md",
+    "crates/paigasus-helikon-providers-litellm/tests/live.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/a6/66dce85e7b/0/metadata.json",
+      "transcript": "/a6/66dce85e7b/0/full.jsonl",
+      "compact_transcript": "/a6/66dce85e7b/0/transcript.jsonl",
+      "content_hash": "/a6/66dce85e7b/0/content_hash.txt",
+      "prompt": "/a6/66dce85e7b/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 13480,
+    "cache_read_tokens": 1777150,
+    "output_tokens": 6761,
+    "api_call_count": 7,
+    "subagent_tokens": {
+      "input_tokens": 26,
+      "cache_creation_tokens": 163409,
+      "cache_read_tokens": 907694,
+      "output_tokens": 11229,
+      "api_call_count": 13
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 87,
+    "layers": {
+      "betterleaks": 51,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 18,
+      "credentialed_uri": 0,
+      "entropy": 29,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
