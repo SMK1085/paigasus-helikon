@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_012BVRwkhNaTA9dW24WbdqTc",
+  "agent_id": "a8612987afcb986d0",
+  "subagent_type": "general-purpose",
+  "task_description": "Review Task 7 (live tests)",
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 146974,
+    "cache_read_tokens": 612627,
+    "output_tokens": 10589,
+    "api_call_count": 7
+  },
+  "started_at": "2027-01-01T18:28:19.385340788Z",
+  "completed_at": "2027-01-01T18:29:50.800559513Z"
+}

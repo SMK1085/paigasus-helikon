@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01BfN2pJAX1aNJkgSjvTPzvS",
+  "agent_id": "af0672228662d32a5",
+  "subagent_type": "general-purpose",
+  "task_description": "Whole-branch review SMA-460",
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 170497,
+    "cache_read_tokens": 688320,
+    "output_tokens": 16524,
+    "api_call_count": 7
+  },
+  "started_at": "2027-01-01T18:40:24.783457006Z",
+  "completed_at": "2027-01-01T18:42:52.141769315Z"
+}
