@@ -247,6 +247,11 @@
 //! Two errors can end the run before the limit. A result that the client cannot read ends it at once.
 //! A server that does not know the workflow ends it after 30 s of such answers.
 //!
+//! With the [`claim_check`], a transient blob store error while the client reads the result does not
+//! end the run at once. The runner tries again, and gives up with `RunOutcomeUnknown` (limit
+//! reached) when the store has failed for the outage limit. A limit of zero turns this off. For a
+//! live events query, a transient store error makes the runner poll again.
+//!
 //! **An outer timeout can lose data.** If it drops the future of `run`, or of a buffered
 //! `run_streamed`, you lose the workflow id, the run id and the session write. The workflow can still
 //! run.
@@ -434,6 +439,10 @@
 //! (the default). A worker that calls `without_output_redaction()` writes **unredacted** tool
 //! output into permanent history — a posture choice made loudly, not a default.
 //!
+//! **The blob store of the [`claim_check`] is a second persistence boundary.** It holds the same
+//! content as the history. The access rules of the namespace do not protect it, so you must
+//! protect the store itself. The deletion of a workflow does not delete its blobs.
+//!
 //! # Retry Semantics and Tool Idempotency
 //!
 //! ## Model errors
@@ -503,6 +512,11 @@
 //! [`worker::RetryPolicyConfig::non_retryable_error_types`]. A cancelled call then has the same
 //! result as with `maximum_attempts: 1`.
 //!
+//! **A blob store failure is such a case too.** With the [`claim_check`], the codec writes a tool
+//! result after the tool ran. A store failure that is longer than the attempts of the codec fails
+//! the activity attempt. The server then runs the tool again, if the policy permits another
+//! attempt. The idempotency rule below is the same.
+//!
 //! **Tool idempotency under crash-retry:** A crashed tool activity runs again on a live worker.
 //! Thus **tool authors must implement idempotency** if a tool call cannot safely run twice. To
 //! stop a second run, set `maximum_attempts: 1` in `tool_retry_policy`. This policy applies to all
@@ -563,11 +577,16 @@
 //! The durable driver builds every `ModelRequest` from the **full conversation** — including all
 //! history since the run started. This means each `call_model` activity payload includes the
 //! entire conversation-so-far, causing payload size to grow quadratically with the number of turns.
+//!
+//! ## Without the claim check
+//!
 //! Temporal's default gRPC payload limit is ~2–4 MB, with server-side warnings around 512 KB.
 //!
 //! **Practical budget for v0:** A single activity payload should stay under **~1.5 MB of JSON**.
-//! This typically allows **15–20 turns** with tool outputs averaging **≤50 KB each**. A single
-//! tool result larger than ~1.5 MB will fail its activity outright.
+//! This typically allows **15–20 turns** with tool outputs averaging **≤50 KB each**. A tool
+//! result above the payload limit fails its activity with a retryable `PayloadsTooLarge` failure. With
+//! the default retry policy, the activity then retries with no end. With a finite attempt limit,
+//! the model gets a tool error.
 //!
 //! **Strategies to fit within the budget:**
 //! - Bound tool output size via the tool implementation (e.g., truncate summaries, paginate results).
@@ -579,8 +598,14 @@
 //! input on **every** `render_instructions` and `invoke_tool` call (once per turn and once per
 //! tool call, not once per run) — keep it small (ids, claims), not bulk data.
 //!
-//! Payload codecs (custom serialization), claim-check blob offloading, and conversation
-//! compaction are named follow-up work, not silent gaps.
+//! ## With the claim check
+//!
+//! [`claim_check`] moves a large payload to a blob store, and the history holds a small reference.
+//! One payload is then no longer limited by the Temporal payload limit. The number of bytes does
+//! not decrease. The claim check is opt-in. See the [`claim_check`] module for the setup, the
+//! rollout and rollback steps, the blob lifetime rule and the limits.
+//!
+//! Conversation compaction is follow-up work (SMA-1166).
 //!
 //! # Upgrade Discipline and Determinism
 //!

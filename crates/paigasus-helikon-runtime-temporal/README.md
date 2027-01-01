@@ -126,6 +126,35 @@ A failed wait for the result does not end the run at once. The runner probes the
 
 See the [crate docs](https://docs.rs/paigasus-helikon-runtime-temporal) (§ "Server Outages").
 
+## Large payloads (claim check)
+
+Temporal limits the size of one payload, and each `call_model` input holds the full conversation. The claim check is an opt-in codec that puts a large payload into a blob store and keeps a small reference in the history.
+
+```rust,ignore
+use std::sync::Arc;
+
+use paigasus_helikon_runtime_temporal::claim_check::{ClaimCheckCodec, FsBlobStore};
+use temporalio_client::{Client, ClientOptions};
+
+let store = Arc::new(FsBlobStore::open("/mnt/helikon-blobs")?);
+let codec = ClaimCheckCodec::new(store);
+codec.verify_store().await?;
+let options = ClientOptions::new("default")
+    .data_converter(codec.into_data_converter())
+    .build();
+let client = Client::new(connection, options)?;
+// Give `client` to TemporalRunner::new and to the worker builder, as before.
+```
+
+A fleet that runs now must turn it on in two steps:
+
+1. Deploy each client and each worker with `ClaimCheckCodec::read_only()`, and call `verify_store()` at start.
+2. Deploy each client and each worker without `read_only()`.
+
+The codec never deletes a blob, so set a lifetime rule on the store that keeps a blob longer than the Temporal retention plus the longest run.
+
+See the [`claim_check` module docs](https://docs.rs/paigasus-helikon-runtime-temporal/latest/paigasus_helikon_runtime_temporal/claim_check/index.html) for the rollback steps, the failure behavior and the limits.
+
 ## Live validation
 
 With a local Temporal dev server running:
@@ -212,7 +241,7 @@ See the [crate docs](https://docs.rs/paigasus-helikon-runtime-temporal) (§ "Ret
 
 ### Payload Budget
 
-Each activity payload includes the full conversation-so-far. Typical budget: ~**1.5 MB JSON** per activity, supporting **15–20 turns** with tool outputs **≤50 KB each**. Strategies to fit: bound tool output, limit `max_turns`, monitor in Temporal Web UI. See the [crate docs](https://docs.rs/paigasus-helikon-runtime-temporal) (§ "Payload Budget and Conversation Size").
+Each activity payload includes the full conversation-so-far. Typical budget without the claim check: ~**1.5 MB JSON** per activity, supporting **15–20 turns** with tool outputs **≤50 KB each**. Strategies to fit: bound tool output, limit `max_turns`, monitor in Temporal Web UI. See the [crate docs](https://docs.rs/paigasus-helikon-runtime-temporal) (§ "Payload Budget and Conversation Size").
 
 ### Upgrade Discipline
 

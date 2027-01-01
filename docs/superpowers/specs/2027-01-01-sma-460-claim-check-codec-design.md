@@ -289,6 +289,12 @@ go into the history (facts 7 and 9).
 The codec writes the store error to `tracing::error!` with the target
 `paigasus::runtime_temporal::claim_check`.
 
+`is_transient()` is `true` for an error or a timeout of a store call.
+`NotFound` to a write counts as a store error, so it is transient.
+`NotFound` to a read after the 3 attempts is not transient: the blob is
+gone, or the process uses a different store. An integrity error and a
+reference that cannot be parsed are not transient.
+
 The message for a blob that is not in the store says that the usual cause
 is a store lifetime shorter than the Temporal retention, or a process that
 uses a different store.
@@ -301,14 +307,20 @@ Its documentation says that it does not work between two processes.
 **`FsBlobStore`.**
 
 - `open` fails if the root is not a directory that exists. The store never
-  creates the root. A mount that is not there thus gives an error at start
-  and not a write to the local disk.
+  creates the root. This does not find each missing mount, because a mount
+  point with no mount is usually an empty directory that exists. The
+  documents advise a subdirectory inside the mount as the root, and
+  `verify_store()` at start.
 - Path of a blob: `<root>/<first 2 hex characters>/<64 hex characters>`.
   The store creates the 2-character directory when it is necessary.
 - `put` always writes: a temporary file in the same directory (its name has
   a UUID), then sync of the file, then rename, then on unix sync of the
-  directory. A reader thus never sees a part of a blob, and each `put`
-  makes the blob new (the trait contract) and repairs a bad file.
+  2-character directory and then of the root. A reader thus never sees a
+  part of a blob, and each `put` makes the blob new (the trait contract)
+  and repairs a bad file.
+- A `put` that is cut off (a timeout of the codec, or a crash) can leave a
+  `.tmp-<uuid>` file in a 2-character directory. It is harmless. The
+  operator's lifetime rule by age must also cover these files.
 - If the rename fails and a file with the same bytes is there (this can
   occur on Windows while a reader has the file open), `put` sets the
   modification time of that file to now and returns a success.
@@ -323,7 +335,9 @@ Its documentation says that it does not work between two processes.
 ### 5.8 Blob lifetime
 
 The codec never deletes a blob. Keys are content hashes, so two runs can
-share one blob, and the codec cannot know the last reader.
+share one blob, and the codec cannot know the last reader. Equal payloads
+do not always share one blob, because the protobuf encoding of the metadata
+map has no fixed order. The documents thus promise no deduplication.
 
 The operator sets a lifetime rule on the store, by the age of the blob.
 Each `put` makes the blob new (section 5.1), so a blob that a later run
@@ -389,6 +403,12 @@ Change `classify_result` in `outage.rs` and the sort of a query error in
 its source chain, sort it as transient. The runner then tries again within
 the outage limit that exists (5 minutes by default), as for a server
 outage. Each other payload conversion error stays as it is now.
+
+For the wait for the result, this store failure has its own kind (`Store`)
+and its own clock, because a wait that fails slowly closes each outage. The
+clock starts at the first store failure and stops at a failure of another
+kind. The wait ends with `RunOutcomeUnknown` (limit reached) when the store
+has failed for the outage limit. A limit of zero turns the recovery off.
 
 The first step of this task is a check that the source chain of the client
 error still has the `ClaimCheckError`. If the client error does not keep

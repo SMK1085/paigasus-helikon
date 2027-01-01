@@ -17,6 +17,13 @@ use super::{BlobKey, BlobStore, BlobStoreError};
 /// A `put` syncs the file, then renames it. On unix it then syncs the
 /// 2-character directory and then the root, so that the new entries stay after
 /// a crash.
+///
+/// A `put` that is cut off (a timeout of the codec, or a crash) can leave a file
+/// with the name `.tmp-<uuid>` in a 2-character directory. The file is
+/// harmless. Your lifetime rule by age must also remove these files.
+///
+/// On unix, the store creates a directory with the mode `0700` and a file with
+/// the mode `0600`. Each client and each worker must thus run as the same user.
 #[derive(Debug, Clone)]
 pub struct FsBlobStore {
     root: PathBuf,
@@ -25,8 +32,12 @@ pub struct FsBlobStore {
 impl FsBlobStore {
     /// A store in the directory `root`.
     ///
-    /// The store never creates `root`. A mount that is not there thus gives an
-    /// error here and not a write to the local disk.
+    /// The store never creates `root`, so a root that does not exist gives an
+    /// error here. This does not find each missing mount: a mount point with no
+    /// mount is usually an empty directory that exists. Thus use a subdirectory
+    /// inside the mount as the root, and call
+    /// [`ClaimCheckCodec::verify_store`](super::ClaimCheckCodec::verify_store)
+    /// at start.
     ///
     /// # Errors
     ///

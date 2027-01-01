@@ -48,7 +48,9 @@ struct Reference {
 /// A [`PayloadCodec`] that moves a large payload to a [`BlobStore`].
 ///
 /// The payload that stays is a small reference with the hash of the blob. The
-/// decode reads the blob and checks its hash.
+/// decode reads the blob and checks its hash. See the
+/// [module docs](crate::claim_check) for the rollout steps, the blob lifetime
+/// rule and the failure behavior.
 #[derive(Clone)]
 pub struct ClaimCheckCodec {
     store: Arc<dyn BlobStore>,
