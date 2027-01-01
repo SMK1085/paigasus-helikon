@@ -52,15 +52,26 @@ pub(crate) struct Config {
     pub(crate) extras: Extras,
 }
 
-/// Header names whose values must never appear in `Debug` output.
+/// Header names, in lower case, whose values must never appear in `Debug`
+/// output.
+const SECRET_HEADER_EXACT: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "api-key",
+    "x-api-key",
+    "x-litellm-api-key",
+];
+
+/// Lower-case prefixes of header names whose values must never appear in
+/// `Debug` output.
+const SECRET_HEADER_PREFIXES: &[&str] = &["x-litellm-key"];
+
+/// Whether `name` is in [`SECRET_HEADER_EXACT`] or starts with one of
+/// [`SECRET_HEADER_PREFIXES`], ignoring ASCII case.
 fn is_secret_header(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    n == "authorization"
-        || n == "proxy-authorization"
-        || n == "api-key"
-        || n == "x-api-key"
-        || n == "x-litellm-api-key"
-        || n.starts_with("x-litellm-key")
+    SECRET_HEADER_EXACT.contains(&n.as_str())
+        || SECRET_HEADER_PREFIXES.iter().any(|p| n.starts_with(p))
 }
 
 /// Render `endpoint` with any URL userinfo (`user:pass@…`) blanked.
@@ -794,35 +805,35 @@ mod tests {
         );
     }
 
-    /// Table-driven over every entry `is_secret_header` recognizes (plus a
-    /// mixed-case spelling and a non-exact `x-litellm-key*` prefix match), so
-    /// no entry can be silently deleted from the list without a test
-    /// noticing. Regression for `proxy-authorization` and
-    /// `x-litellm-api-key` — LiteLLM's documented alternate key header —
-    /// which were previously missing while only `authorization` had test
-    /// coverage.
+    /// Every secret header must be redacted in `Debug`. The cases come from
+    /// the constants `is_secret_header` reads, so a name added there is
+    /// covered with no edit here.
+    ///
+    /// A name *deleted* from the constants also deletes its case, so this
+    /// test cannot notice it. `required_secret_header_names_are_recognised`
+    /// covers that direction.
     #[test]
     fn debug_output_redacts_every_secret_header_entry() {
         let _g = env_lock().lock().unwrap();
         clear_env();
-        const SECRET_HEADER_NAMES: &[&str] = &[
-            "authorization",
-            "Authorization",
-            "proxy-authorization",
-            "api-key",
-            "x-api-key",
-            "x-litellm-api-key",
-            "x-litellm-key",
-            "x-litellm-key-alt",
-        ];
-        for name in SECRET_HEADER_NAMES {
+        let mut names: Vec<String> = Vec::new();
+        for exact in SECRET_HEADER_EXACT {
+            names.push((*exact).to_owned());
+            names.push(exact.to_ascii_uppercase());
+        }
+        for prefix in SECRET_HEADER_PREFIXES {
+            names.push((*prefix).to_owned());
+            names.push(format!("{prefix}-alt"));
+        }
+        names.push("X-LiteLLM-Key-Alt".to_owned());
+        for name in &names {
             let secret_value = format!(
                 "secret-value-for-{}",
                 name.to_ascii_lowercase().replace(['-', ' '], "_")
             );
             let m = b()
                 .base_url("http://p:4000")
-                .header(*name, secret_value.clone())
+                .header(name.clone(), secret_value.clone())
                 .build()
                 .unwrap();
             let dbg = format!("{m:?}");
@@ -831,5 +842,25 @@ mod tests {
                 "header `{name}` was not redacted in Debug output: {dbg}"
             );
         }
+    }
+
+    /// Hand-written on purpose, and not built from the constants: a name
+    /// deleted from them must fail here. `proxy-authorization` and
+    /// `x-litellm-api-key` (LiteLLM's documented alternate key header) were
+    /// once missing while only `authorization` had a test.
+    #[test]
+    fn required_secret_header_names_are_recognised() {
+        for name in [
+            "authorization",
+            "proxy-authorization",
+            "api-key",
+            "x-api-key",
+            "x-litellm-api-key",
+            "x-litellm-key",
+            "x-litellm-key-alt",
+        ] {
+            assert!(is_secret_header(name), "`{name}` must be a secret header");
+        }
+        assert!(!is_secret_header("content-type"));
     }
 }
