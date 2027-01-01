@@ -352,7 +352,7 @@ jobs:
             fi
             sleep 2
           done
-          [ "$ready" = true ] || fail "the LiteLLM proxy did not become live (exited, or not ready after 120s)"
+          [ "$ready" = true ] || fail "the LiteLLM proxy did not become live (exited, or not ready after 60 polls)"
           # Liveliness says the process is up; only the model list says it loaded the config.
           curl -sf --max-time 10 -H "Authorization: Bearer ${LITELLM_MASTER_KEY}" \
             http://127.0.0.1:4000/v1/models | grep -q '"mock-fast"' \
@@ -379,6 +379,7 @@ jobs:
           echo "duration_s=$(( $(date +%s) - start ))" >> "$GITHUB_OUTPUT"
           exit "${status}"
       - if: steps.decide.outputs.run == 'true'
+        id: guard
         name: Self-test the never-green-by-skip guard
         # LITELLM_API_BASE is scoped to the suite step above, so it is absent here
         # and every test MUST fail. "The command failed" is not enough: it must
@@ -408,6 +409,8 @@ jobs:
           PULL: ${{ steps.pull.outcome }}
           PROXY: ${{ steps.proxy.outcome }}
           SUITE: ${{ steps.suite.outcome }}
+          # A run where only the guard fails is red: do not show it as all successes.
+          GUARD: ${{ steps.guard.outcome }}
           DURATION: ${{ steps.suite.outputs.duration_s }}
         run: |
           # This is the record the promotion decision depends on.
@@ -419,6 +422,7 @@ jobs:
             echo "- pull: **${PULL}**"
             echo "- proxy: **${PROXY}**"
             echo "- suite: **${SUITE}**"
+            echo "- guard: **${GUARD}**"
             echo "- suite wall-clock: ${DURATION}s"
             echo "- image: \`${LITELLM_IMAGE}\`"
           } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
