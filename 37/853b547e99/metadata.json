@@ -1,0 +1,41 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "37853b547e99",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1169-track-entire-brain-remember-guidance",
+  "checkpoints_count": 6,
+  "files_touched": [
+    "AGENTS.md",
+    "CLAUDE.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/37/853b547e99/0/metadata.json",
+      "transcript": "/37/853b547e99/0/full.jsonl",
+      "compact_transcript": "/37/853b547e99/0/transcript.jsonl",
+      "content_hash": "/37/853b547e99/0/content_hash.txt",
+      "prompt": "/37/853b547e99/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 44,
+    "cache_creation_tokens": 141537,
+    "cache_read_tokens": 5517466,
+    "output_tokens": 9983,
+    "api_call_count": 22
+  },
+  "redaction": {
+    "replacements": 99,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 2,
+      "credentialed_uri": 0,
+      "entropy": 97,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
