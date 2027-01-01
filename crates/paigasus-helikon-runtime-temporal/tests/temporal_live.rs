@@ -35,6 +35,7 @@ use paigasus_helikon_core::{
     RunConfig, RunContext, RunError, RunResult, RunResultStreaming, Runner, SequenceId, Session,
     SessionError, SessionEvent, Tool, ToolContext, ToolError, ToolOutput,
 };
+use paigasus_helikon_runtime_temporal::claim_check::{ClaimCheckCodec, FsBlobStore};
 use paigasus_helikon_runtime_temporal::error::{OutcomeUnknownReason, RunOutcomeUnknown};
 use paigasus_helikon_runtime_temporal::runner::{TemporalRunner, TemporalRunnerConfig};
 use paigasus_helikon_runtime_temporal::worker::{RetryPolicyConfig, TemporalAgentWorker};
@@ -45,7 +46,7 @@ use temporalio_client::{
     Client, ClientKeepAliveOptions, ClientOptions, Connection, ConnectionOptions, UntypedQuery,
     UntypedWorkflow, WorkflowFetchHistoryOptions, WorkflowQueryOptions, WorkflowTerminateOptions,
 };
-use temporalio_common::data_converters::{PayloadConverter, RawValue};
+use temporalio_common::data_converters::{DataConverter, PayloadConverter, RawValue};
 use temporalio_common::protos::temporal::api::{
     common::v1::WorkflowExecution,
     enums::v1::{PendingActivityState, WorkflowExecutionStatus},
@@ -106,10 +107,28 @@ fn target_url(addr: &str) -> url::Url {
 
 /// [`connect`] with other connection options.
 async fn connect_with(options: ConnectionOptions) -> Client {
+    build_client(options, None).await
+}
+
+/// [`connect`] with a data converter. `None` gives the default converter.
+async fn connect_converted(addr: &str, converter: Option<DataConverter>) -> Client {
+    build_client(ConnectionOptions::new(target_url(addr)).build(), converter).await
+}
+
+async fn build_client(options: ConnectionOptions, converter: Option<DataConverter>) -> Client {
     let connection = Connection::connect(options)
         .await
         .expect("connect to the Temporal dev server");
-    Client::new(connection, ClientOptions::new("default").build()).expect("build Temporal client")
+    let client_options = ClientOptions::new("default")
+        .maybe_data_converter(converter)
+        .build();
+    Client::new(connection, client_options).expect("build Temporal client")
+}
+
+/// A converter with a claim-check codec on a new `FsBlobStore` instance at `root`.
+fn claim_check_converter(root: &Path) -> DataConverter {
+    let store = FsBlobStore::open(root).expect("open the blob store");
+    ClaimCheckCodec::new(Arc::new(store)).into_data_converter()
 }
 
 // ---------------------------------------------------------------------------
@@ -576,6 +595,46 @@ impl Tool<()> for SlowTool {
     }
 }
 
+/// The size of the result of [`BigResultTool`]. It is above the blob size limit
+/// of the dev server, which is 2 MiB for one payload.
+const BIG_RESULT_BYTES: usize = 3 * 1024 * 1024;
+
+/// The start of the result of [`BigResultTool`].
+const BIG_RESULT_PREFIX: &str = "BIG-RESULT:";
+
+/// The result of [`BigResultTool`], [`BIG_RESULT_BYTES`] bytes long.
+fn big_result() -> String {
+    let filler = "x".repeat(BIG_RESULT_BYTES - BIG_RESULT_PREFIX.len());
+    format!("{BIG_RESULT_PREFIX}{filler}")
+}
+
+/// A tool that returns a string of [`BIG_RESULT_BYTES`] bytes.
+struct BigResultTool {
+    schema: serde_json::Value,
+    calls: Arc<AtomicU32>,
+}
+
+#[async_trait]
+impl Tool<()> for BigResultTool {
+    fn name(&self) -> &str {
+        "bigresult"
+    }
+    fn description(&self) -> &str {
+        "returns a large string"
+    }
+    fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+    async fn invoke(
+        &self,
+        _ctx: &ToolContext<()>,
+        _args: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(ToolOutput::new(serde_json::Value::String(big_result())))
+    }
+}
+
 /// A running worker on its own dedicated OS thread + tokio runtime.
 ///
 /// The temporalio SDK worker future is `!Send` (its executor holds `Rc`/
@@ -615,6 +674,8 @@ struct WorkerKnobs {
     model_max_attempts: Option<u32>,
     /// `None` keeps heartbeats off.
     heartbeat: Option<Duration>,
+    /// The root of the claim-check blob store. `None` gives no codec.
+    blob_root: Option<PathBuf>,
 }
 
 /// Start a worker on `queue` serving `agent` (short activity timeouts + fast
@@ -638,6 +699,7 @@ fn start_worker<M: Model + 'static>(
             tool_max_attempts,
             model_max_attempts: None,
             heartbeat: None,
+            blob_root: None,
         },
     )
 }
@@ -659,7 +721,10 @@ fn start_worker_with<M: Model + 'static>(
         rt.block_on(async move {
             let mut builder = TemporalAgentWorker::builder::<()>()
                 .task_queue(&queue)
-                .client(connect(&addr).await)
+                .client(
+                    connect_converted(&addr, knobs.blob_root.as_deref().map(claim_check_converter))
+                        .await,
+                )
                 .with_ctx(|| ())
                 .register(agent)
                 .expect("agent registers on the worker")
@@ -736,6 +801,7 @@ impl OperatorRun {
             tool_max_attempts: 5,
             model_max_attempts,
             heartbeat: Some(HEARTBEAT),
+            blob_root: None,
         };
         Self::start(addr, agent, knobs, "call_model", calls, entered_path).await
     }
@@ -763,6 +829,7 @@ impl OperatorRun {
             tool_max_attempts,
             model_max_attempts: None,
             heartbeat: Some(HEARTBEAT),
+            blob_root: None,
         };
         let run = Self::start(
             addr,
@@ -967,7 +1034,12 @@ impl OperatorRun {
 /// The text of the tool result that the model got in its second request.
 fn tool_result_seen(requests: &RequestLog) -> String {
     let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 2, "two model requests: {requests:?}");
+    // A request can hold a result of 3 MB, so print only the count.
+    assert!(
+        requests.len() == 2,
+        "two model requests, got {}",
+        requests.len()
+    );
     requests[1]
         .iter()
         .find_map(|item| match item {
@@ -1241,6 +1313,7 @@ async fn cancel_returns_cancelled_and_persists_partial() {
             tool_max_attempts: 5,
             model_max_attempts: None,
             heartbeat: Some(HEARTBEAT),
+            blob_root: None,
         },
     );
 
@@ -2362,6 +2435,7 @@ async fn streamed_cancel_after_a_tool_call_ends_cancelled() {
             tool_max_attempts: 5,
             model_max_attempts: None,
             heartbeat: Some(HEARTBEAT),
+            blob_root: None,
         },
     );
     let runner = TemporalRunner::new(connect(&addr).await, TemporalRunnerConfig::new(queue));
@@ -3163,4 +3237,158 @@ async fn a_long_outage_gives_the_ids_of_a_running_workflow() {
         .expect("terminate the workflow");
     worker.stop().await;
     let _ = std::fs::remove_file(&flag_path);
+}
+
+// ---------------------------------------------------------------------------
+// The claim check (SMA-460)
+// ---------------------------------------------------------------------------
+
+/// What one run with a [`BigResultTool`] gave.
+struct BigResultRun {
+    result: Result<RunResult, RunError>,
+    requests: RequestLog,
+    tool_calls: u32,
+    client: Client,
+    workflow_id: String,
+}
+
+/// One run whose tool returns [`BIG_RESULT_BYTES`] bytes. With a `blob_root`,
+/// the worker and the client each have a claim-check codec on their own store
+/// instance. Panics if the run has no end after 90 s.
+async fn run_with_big_tool_result(addr: &str, blob_root: Option<&Path>) -> BigResultRun {
+    let queue = format!("helikon-bigresult-{}", uuid::Uuid::new_v4());
+    let workflow_id = format!("helikon-bigresult-run-{}", uuid::Uuid::new_v4());
+
+    let (model, _model_calls, requests) = scripted_model(Some("bigresult"), "done");
+    let calls = Arc::new(AtomicU32::new(0));
+    let agent = Arc::new(
+        LlmAgent::builder::<()>()
+            .name("bigresulter")
+            .model(model)
+            .tool(BigResultTool {
+                schema: serde_json::json!({ "type": "object" }),
+                calls: Arc::clone(&calls),
+            })
+            .build(),
+    );
+
+    let worker = start_worker_with(
+        addr.to_owned(),
+        queue.clone(),
+        Arc::clone(&agent),
+        WorkerKnobs {
+            tool_start_to_close: Duration::from_secs(30),
+            model_start_to_close: Duration::from_secs(30),
+            tool_max_attempts: 2,
+            model_max_attempts: None,
+            heartbeat: None,
+            blob_root: blob_root.map(Path::to_path_buf),
+        },
+    );
+
+    let mut config = TemporalRunnerConfig::new(queue);
+    config.workflow_id = Some(workflow_id.clone());
+    let client = connect_converted(addr, blob_root.map(claim_check_converter)).await;
+    let runner = TemporalRunner::new(client.clone(), config);
+    let result = tokio::time::timeout(
+        Duration::from_secs(90),
+        runner.run(
+            agent.as_ref(),
+            RunContext::ephemeral(()),
+            AgentInput::from_user_text("go"),
+            RunConfig::default(),
+        ),
+    )
+    .await
+    .expect("the run with a large tool result resolves within 90s");
+
+    worker.stop().await;
+
+    BigResultRun {
+        result,
+        requests,
+        tool_calls: calls.load(Ordering::SeqCst),
+        client,
+        workflow_id,
+    }
+}
+
+/// The sizes of the files in the 2-character directories of a blob store.
+fn blob_sizes(root: &Path) -> Vec<u64> {
+    std::fs::read_dir(root)
+        .expect("read the blob root")
+        .map(|entry| entry.expect("read a blob root entry").path())
+        .filter(|path| path.is_dir() && path.file_name().is_some_and(|name| name.len() == 2))
+        .flat_map(|dir| std::fs::read_dir(dir).expect("read a blob directory"))
+        .map(|entry| {
+            let entry = entry.expect("read a blob entry");
+            entry.metadata().expect("read the blob metadata").len()
+        })
+        .collect()
+}
+
+/// SMA-460: with the claim check, a tool result above the payload limit of the
+/// server goes through the blob store, and the model gets the complete result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_tool_result_completes_with_the_claim_check() {
+    let Some(addr) = gate() else {
+        return;
+    };
+    // Alive until the end of the test, thus after the worker has stopped.
+    let blobs = tempfile::tempdir().expect("create the blob root");
+
+    let run = run_with_big_tool_result(&addr, Some(blobs.path())).await;
+
+    let result = run.result.expect("the run completes with the claim check");
+    assert_eq!(result.final_output, "done");
+    let seen = tool_result_seen(&run.requests);
+    // Not `assert_eq!`: it prints the two strings of 3 MB.
+    assert!(
+        seen == big_result(),
+        "the model did not get the complete result: {} bytes, expected {BIG_RESULT_BYTES}",
+        seen.len()
+    );
+    assert_eq!(run.tool_calls, 1, "tool ran once");
+    let sizes = blob_sizes(blobs.path());
+    assert!(
+        sizes.iter().any(|&size| size >= BIG_RESULT_BYTES as u64),
+        "the store holds no blob of the size of the tool result: {sizes:?}"
+    );
+}
+
+/// SMA-460, the control of the test above: without the codec, the same tool
+/// result cannot leave the worker.
+///
+/// The dev server reports its blob size limit (2 MiB) for the namespace. The
+/// SDK worker then refuses the activity result before it sends it, and fails
+/// the attempt with a retryable `PayloadsTooLarge` failure.
+///
+/// The exact attempt count and the `PayloadsTooLarge` type depend on the server
+/// reporting its payload limits to the worker. The Temporal CLI version that
+/// `.github/workflows/integration.yml` pins does this.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_tool_result_fails_without_the_claim_check() {
+    let Some(addr) = gate() else {
+        return;
+    };
+
+    let run = run_with_big_tool_result(&addr, None).await;
+
+    let result = run.result.expect("the run folds the tool failure");
+    assert_eq!(result.final_output, "done");
+    let seen = tool_result_seen(&run.requests);
+    assert!(
+        seen.starts_with("tool activity failed:") && !seen.contains(BIG_RESULT_PREFIX),
+        "the model did not get a tool failure: {} bytes, starts with {:?}",
+        seen.len(),
+        seen.chars().take(200).collect::<String>()
+    );
+    // The failure is retryable, thus the tool uses the two attempts.
+    assert_eq!(run.tool_calls, 2);
+    assert_eq!(
+        last_failure_type_of_activity(&run.client, &run.workflow_id, "invoke_tool")
+            .await
+            .as_deref(),
+        Some("PayloadsTooLarge")
+    );
 }

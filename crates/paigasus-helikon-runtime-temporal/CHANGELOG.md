@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- The new claim check (`claim_check::ClaimCheckCodec`) is opt-in. Without it, each byte on the wire is the same as before. You give it to the Temporal client of each client process and of each worker, through `DataConverter`.
+- A fleet that runs must turn it on in two deploy steps. First, deploy each client and each worker with `ClaimCheckCodec::read_only()`, and call `verify_store()` at start. Then deploy without `read_only()`.
+- A process without the codec cannot read a reference. Read the rollout and rollback steps in the `claim_check` module docs before you turn it on.
+- The codec never deletes a blob. Set a lifetime rule on the store that keeps a blob longer than the Temporal retention plus the longest run.
+
 ## [0.9.0](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-temporal-v0.8.14...paigasus-helikon-runtime-temporal-v0.9.0) - 2026-12-31
 
 ### Added

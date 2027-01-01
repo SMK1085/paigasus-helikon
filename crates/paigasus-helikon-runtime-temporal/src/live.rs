@@ -21,6 +21,7 @@ use temporalio_client::tonic::Code;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use crate::claim_check::error::has_transient_store_error;
 use crate::error::outcome_to_run_result;
 use crate::outage::{wait_result, OutagePolicy, RunIds, WaitFailure};
 use crate::payloads::{DurableRunOutcome, LiveEventsPage};
@@ -80,6 +81,10 @@ pub(crate) fn classify(err: &WorkflowQueryError) -> QueryFailure {
     match err {
         WorkflowQueryError::NotFound(_) | WorkflowQueryError::Rejected { .. } => {
             QueryFailure::Ended
+        }
+        // The claim-check codec of the client could not reach its blob store.
+        WorkflowQueryError::PayloadConversion(_) if has_transient_store_error(err) => {
+            QueryFailure::Transient(err.to_string())
         }
         WorkflowQueryError::PayloadConversion(_) => QueryFailure::Permanent(err.to_string()),
         WorkflowQueryError::Rpc(status) => match status.code() {
@@ -463,6 +468,7 @@ mod tests {
     use tokio::time::{sleep, sleep_until};
 
     use super::*;
+    use crate::claim_check::error::{Cause, ClaimCheckError, Operation};
     use crate::error::{ErrorKindPayload, OutcomeUnknownReason, RunOutcomeUnknown};
     use crate::payloads::{FinalOutputPayload, RunStatusPayload};
 
@@ -755,6 +761,17 @@ mod tests {
             classify(&WorkflowQueryError::PayloadConversion(
                 PayloadConversionError::WrongEncoding
             )),
+            QueryFailure::Permanent(_)
+        ));
+        let store = |cause| {
+            let error = ClaimCheckError::new(Operation::Get, None, cause);
+            classify(&WorkflowQueryError::PayloadConversion(
+                PayloadConversionError::EncodingError(Box::new(error)),
+            ))
+        };
+        assert!(matches!(store(Cause::Store), QueryFailure::Transient(_)));
+        assert!(matches!(
+            store(Cause::Integrity),
             QueryFailure::Permanent(_)
         ));
         assert!(matches!(
