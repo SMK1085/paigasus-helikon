@@ -1,0 +1,13 @@
+check the linear backlog for helikon, i want to close out the old tickets
+
+---
+
+Okay but what was 523 about then?
+
+---
+
+yes, cancel only SMA-450 and keep 523
+
+---
+
+Run 544 through the feature pipeline
