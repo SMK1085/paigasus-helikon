@@ -38,14 +38,14 @@
     "subagent_tokens_complete": true
   },
   "redaction": {
-    "replacements": 105,
+    "replacements": 149,
     "layers": {
-      "betterleaks": 74,
+      "betterleaks": 106,
       "connection_string": 0,
       "credential_key": 0,
-      "credential_value": 17,
-      "credentialed_uri": 39,
-      "entropy": 10,
+      "credential_value": 20,
+      "credentialed_uri": 55,
+      "entropy": 19,
       "key_context": 0,
       "provider_token": 0,
       "shell_stdin": 0
@@ -205,6 +205,99 @@
       "collapse": {
         "target": "tool_pair",
         "label": "Skill: superpowers:writing-plans",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_018NUEA4fc2Xydsa6SM8BetX",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:executing-plans"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "2d449ed151fe",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 572,
+        "end": 573,
+        "entry_ids": [
+          "b92a787a-7af4-4c14-8377-079fa7951591"
+        ],
+        "tool_use_id": "toolu_018NUEA4fc2Xydsa6SM8BetX"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_018NUEA4fc2Xydsa6SM8BetX"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:executing-plans",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_019k35ozYNXfUxcDDzJPZ8vT",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:test-driven-development"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "2d449ed151fe",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 590,
+        "end": 591,
+        "entry_ids": [
+          "f5c8bcf6-0b35-4e3f-a595-8bf0e25c7744"
+        ],
+        "tool_use_id": "toolu_019k35ozYNXfUxcDDzJPZ8vT"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_019k35ozYNXfUxcDDzJPZ8vT"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:test-driven-development",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01E9ov59KdHfnA3UjXLN98V6",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "feature-factory:slop-review"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "2d449ed151fe",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 756,
+        "end": 757,
+        "entry_ids": [
+          "71878d9c-6cf2-40b8-9aa1-b7d65d8b3a35"
+        ],
+        "tool_use_id": "toolu_01E9ov59KdHfnA3UjXLN98V6"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01E9ov59KdHfnA3UjXLN98V6"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: feature-factory:slop-review",
         "default_collapsed": true
       }
     }
