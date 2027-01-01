@@ -101,12 +101,14 @@ impl ClaimCheckCodec {
     /// different bytes.
     pub async fn verify_store(&self) -> Result<(), ClaimCheckError> {
         let key = BlobKey::of(VERIFY_BLOB);
-        self.attempt(Operation::Verify, &key, || {
+        self.attempt(Operation::Verify, &key, Cause::Store, || {
             self.store.put(&key, VERIFY_BLOB)
         })
         .await?;
         let blob = self
-            .attempt(Operation::Verify, &key, || self.store.get(&key))
+            .attempt(Operation::Verify, &key, Cause::Missing, || {
+                self.store.get(&key)
+            })
             .await?;
         if BlobKey::of(&blob) != key {
             return Err(bad_blob(Operation::Verify, &key, Cause::Integrity));
@@ -129,8 +131,10 @@ impl ClaimCheckCodec {
         }
         let blob = payload.encode_to_vec();
         let key = BlobKey::of(&blob);
-        self.attempt(Operation::Put, &key, || self.store.put(&key, &blob))
-            .await?;
+        self.attempt(Operation::Put, &key, Cause::Store, || {
+            self.store.put(&key, &blob)
+        })
+        .await?;
         Ok(reference(&key, blob.len()))
     }
 
@@ -140,7 +144,9 @@ impl ClaimCheckCodec {
         }
         let key = parse_reference(&payload.data)?;
         let blob = self
-            .attempt(Operation::Get, &key, || self.store.get(&key))
+            .attempt(Operation::Get, &key, Cause::Missing, || {
+                self.store.get(&key)
+            })
             .await?;
         if BlobKey::of(&blob) != key {
             return Err(bad_blob(Operation::Get, &key, Cause::Integrity));
@@ -151,12 +157,15 @@ impl ClaimCheckCodec {
 
     /// Make one store call, with a time limit and up to 3 attempts.
     ///
-    /// The last failure decides the cause of the error. Each failure goes to
-    /// the log, because the store error must not leave the process.
+    /// The last failure decides the cause of the error. `not_found` is the
+    /// cause for [`BlobStoreError::NotFound`]: a read then has no blob, but a
+    /// write only failed. Each failure goes to the log, because the store error
+    /// must not leave the process.
     async fn attempt<T, F, Fut>(
         &self,
         operation: Operation,
         key: &BlobKey,
+        not_found: Cause,
         call: F,
     ) -> Result<T, ClaimCheckError>
     where
@@ -168,13 +177,15 @@ impl ClaimCheckCodec {
             let (cause, store_error) =
                 match tokio::time::timeout(self.attempt_timeout, call()).await {
                     Ok(Ok(value)) => return Ok(value),
-                    Ok(Err(error @ BlobStoreError::NotFound)) => (Cause::Missing, Some(error)),
+                    Ok(Err(error @ BlobStoreError::NotFound)) => (not_found, Some(error)),
                     Ok(Err(error @ BlobStoreError::Other(_))) => (Cause::Store, Some(error)),
                     Err(_) => (Cause::Timeout, None),
                 };
             let error = ClaimCheckError::new(operation, Some(key.clone()), cause);
             tracing::error!(
                 target: "paigasus::runtime_temporal::claim_check",
+                %operation,
+                %key,
                 %error,
                 store_error = store_error.map(tracing::field::display),
                 "a blob store call failed"
@@ -193,6 +204,8 @@ fn bad_blob(operation: Operation, key: &BlobKey, cause: Cause) -> ClaimCheckErro
     let error = ClaimCheckError::new(operation, Some(key.clone()), cause);
     tracing::error!(
         target: "paigasus::runtime_temporal::claim_check",
+        %operation,
+        %key,
         %error,
         "the blob store returned a bad blob"
     );
@@ -317,6 +330,8 @@ mod tests {
         corrupt: AtomicBool,
         /// `get` returns `NotFound`.
         lose: AtomicBool,
+        /// `put` returns `NotFound`.
+        deny_put: AtomicBool,
         /// A `put` of a blob that holds this text always fails.
         fail_put_with: Mutex<Option<&'static str>>,
     }
@@ -340,6 +355,9 @@ mod tests {
         async fn put(&self, key: &BlobKey, bytes: &[u8]) -> Result<(), BlobStoreError> {
             self.puts.fetch_add(1, Ordering::SeqCst);
             self.script().await?;
+            if self.deny_put.load(Ordering::SeqCst) {
+                return Err(BlobStoreError::NotFound);
+            }
             if let Some(marker) = *self.fail_put_with.lock().unwrap() {
                 if bytes.windows(marker.len()).any(|w| w == marker.as_bytes()) {
                     return Err(BlobStoreError::Other(STORE_SECRET.into()));
@@ -626,14 +644,89 @@ mod tests {
         fn exit(&self, _: &tracing::span::Id) {}
     }
 
+    impl Events {
+        /// Capture the events of this thread while the guards live.
+        fn capture() -> (Self, tracing::Dispatch, tracing::subscriber::DefaultGuard) {
+            let events = Self::default();
+            // With only one dispatcher, `tracing` asks the thread that reaches
+            // a callsite first. A test thread with no subscriber then disables
+            // the callsite for all threads. A second live dispatcher stops this.
+            let second = tracing::Dispatch::new(events.clone());
+            let guard = tracing::subscriber::set_default(events.clone());
+            (events, second, guard)
+        }
+
+        /// Remove and return the lines of the claim-check target.
+        fn take(&self) -> Vec<String> {
+            let lines = std::mem::take(&mut *self.0.lock().unwrap());
+            for line in &lines {
+                assert!(
+                    line.starts_with("ERROR paigasus::runtime_temporal::claim_check "),
+                    "{line}"
+                );
+            }
+            lines
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_store_error_goes_to_the_log_and_not_to_the_message() {
+        let (events, _second, _guard) = Events::capture();
+        let store = Arc::new(ScriptedStore::default());
+        let codec = codec(&store);
+        store.fail_first.store(99, Ordering::SeqCst);
+        let key = BlobKey::of(b"abc");
+
+        let error = decode_error(&codec, reference_to(&key)).await;
+        assert!(!error.to_string().contains("STORE-SECRET"), "{error}");
+
+        let lines = events.take();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        for line in lines {
+            assert!(line.contains(STORE_SECRET), "{line}");
+            assert!(line.contains("operation=get"), "{line}");
+            assert!(line.contains(&format!("key={key}")), "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bad_blob_line_has_the_operation_and_the_key() {
+        let (events, _second, _guard) = Events::capture();
+        let store = Arc::new(ScriptedStore::default());
+        store.corrupt.store(true, Ordering::SeqCst);
+
+        codec(&store).verify_store().await.unwrap_err();
+
+        let lines = events.take();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let key = BlobKey::of(VERIFY_BLOB);
+        assert!(lines[0].contains("operation=verify"), "{lines:?}");
+        assert!(lines[0].contains(&format!("key={key}")), "{lines:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_put_that_returns_not_found_is_a_store_failure() {
+        let store = Arc::new(ScriptedStore::default());
+        let codec = codec(&store);
+        store.deny_put.store(true, Ordering::SeqCst);
+
+        let error = encode(&codec, vec![big()]).await.unwrap_err();
+        let message = transient_error(&error);
+        assert!(message.starts_with("claim check put failed"), "{message}");
+        assert!(message.contains("the blob store returned an error"));
+        assert_eq!(puts(&store), 3);
+
+        let error = codec.verify_store().await.unwrap_err();
+        assert!(error.is_transient(), "{error}");
+        assert!(error
+            .to_string()
+            .contains("the blob store returned an error"));
+        assert_eq!((puts(&store), gets(&store)), (6, 0));
+    }
+
     #[tokio::test]
     async fn a_parse_failure_writes_one_error_line_without_the_data() {
-        let events = Events::default();
-        // With only one dispatcher, `tracing` asks the thread that reaches a
-        // callsite first. A test thread with no subscriber then disables the
-        // callsite for all threads. A second live dispatcher stops this.
-        let _second = tracing::Dispatch::new(events.clone());
-        let _guard = tracing::subscriber::set_default(events.clone());
+        let (events, _second, _guard) = Events::capture();
         let store = Arc::new(ScriptedStore::default());
 
         for (body, cause) in [
@@ -644,10 +737,9 @@ mod tests {
             ),
         ] {
             decode_error(&codec(&store), reference_with(body)).await;
-            let lines = std::mem::take(&mut *events.0.lock().unwrap());
+            let lines = events.take();
             assert_eq!(lines.len(), 1, "{lines:?}");
             let line = &lines[0];
-            assert!(line.starts_with("ERROR paigasus::runtime_temporal::claim_check "));
             assert!(line.contains("operation=parse"), "{line}");
             assert!(line.contains(cause), "{line}");
             assert!(!line.contains(DATA_SECRET), "{line}");
