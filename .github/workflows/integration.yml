@@ -382,10 +382,12 @@ jobs:
         id: guard
         name: Self-test the never-green-by-skip guard
         # LITELLM_API_BASE is scoped to the suite step above, so it is absent here
-        # and every test MUST fail. "The command failed" is not enough: it must
-        # fail with gate()'s panic, and with no test passing, or a test that
-        # returns early without gate() would go unnoticed. No pipe around cargo:
-        # the default shell has no pipefail, so a pipe would hide its exit status.
+        # and every test MUST fail. "The command failed" is not enough: no test
+        # may pass, and each failed test must fail with gate()'s panic, or a test
+        # that skips gate() would go unnoticed. Counting the panics, not just
+        # finding one, stops the other tests from supplying the text for a test
+        # that failed for another reason. No pipe around cargo: the default shell
+        # has no pipefail, so a pipe would hide its exit status.
         run: |
           if out=$(cargo test -p paigasus-helikon-providers-litellm --test live -- --include-ignored 2>&1); then
             printf '%s\n' "$out"
@@ -393,11 +395,17 @@ jobs:
             exit 1
           fi
           printf '%s\n' "$out"
-          case "$out" in *"HELIKON_REQUIRE_LITELLM=1 but LITELLM_API_BASE"*) ;; *)
-            echo "::error::the suite failed, but not with the guard's panic — gate() did not cause it."; exit 1 ;; esac
-          case "$out" in *"test result: FAILED. 0 passed;"*) ;; *)
-            echo "::error::a live test passed with no LITELLM_API_BASE — it does not go through gate()."; exit 1 ;; esac
-          echo "guard OK: every live test fails when LITELLM_API_BASE is absent"
+          failed=$(sed -n 's/^test result: FAILED\. 0 passed; \([0-9][0-9]*\) failed;.*/\1/p' <<< "$out")
+          if [ -z "$failed" ]; then
+            echo "::error::no 'test result: FAILED. 0 passed; N failed' line — a live test passed with no LITELLM_API_BASE, or the suite did not run."
+            exit 1
+          fi
+          panics=$(grep -c 'HELIKON_REQUIRE_LITELLM=1 but LITELLM_API_BASE' <<< "$out" || true)
+          if [ "$panics" -ne "$failed" ]; then
+            echo "::error::${failed} tests failed but ${panics} failed with the guard's panic — a live test does not go through gate()."
+            exit 1
+          fi
+          echo "guard OK: all ${failed} live tests fail with the guard's panic when LITELLM_API_BASE is absent"
       # Keyed on `decide`, not on the suite: the suite runs against mocks, so the
       # likeliest red is a failed pull or a slow start, and those runs must leave a
       # record too.
@@ -411,7 +419,8 @@ jobs:
           SUITE: ${{ steps.suite.outcome }}
           # A run where only the guard fails is red: do not show it as all successes.
           GUARD: ${{ steps.guard.outcome }}
-          DURATION: ${{ steps.suite.outputs.duration_s }}
+          # Empty when the suite was skipped or killed by its timeout.
+          DURATION: ${{ steps.suite.outputs.duration_s || 'n/a' }}
         run: |
           # This is the record the promotion decision depends on.
           {
@@ -423,7 +432,7 @@ jobs:
             echo "- proxy: **${PROXY}**"
             echo "- suite: **${SUITE}**"
             echo "- guard: **${GUARD}**"
-            echo "- suite wall-clock: ${DURATION}s"
+            echo "- suite wall-clock (s): ${DURATION}"
             echo "- image: \`${LITELLM_IMAGE}\`"
           } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
       - if: always() && (steps.proxy.outcome == 'failure' || steps.suite.outcome == 'failure')
