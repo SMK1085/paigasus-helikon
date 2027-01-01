@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01EFdLnaZpXR2eAZqCact66z",
+  "agent_id": "a3208c081553cd084",
+  "subagent_type": "general-purpose",
+  "task_description": "Re-review Task 3 fix",
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 48471,
+    "cache_read_tokens": 64613,
+    "output_tokens": 2339,
+    "api_call_count": 2
+  },
+  "started_at": "2027-01-01T18:10:12.824755068Z",
+  "completed_at": "2027-01-01T18:10:25.127278044Z"
+}
