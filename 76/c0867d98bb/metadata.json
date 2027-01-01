@@ -1,0 +1,50 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "76c0867d98bb",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-523-add-a-signal-only-litellm-it-ci-job-using-a",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "CLAUDE.md",
+    "CONTRIBUTING.md",
+    "docs/runbooks/ci-architecture.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/76/c0867d98bb/0/metadata.json",
+      "transcript": "/76/c0867d98bb/0/full.jsonl",
+      "compact_transcript": "/76/c0867d98bb/0/transcript.jsonl",
+      "content_hash": "/76/c0867d98bb/0/content_hash.txt",
+      "prompt": "/76/c0867d98bb/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 10437,
+    "cache_read_tokens": 1208798,
+    "output_tokens": 5036,
+    "api_call_count": 5,
+    "subagent_tokens": {
+      "input_tokens": 24,
+      "cache_creation_tokens": 177478,
+      "cache_read_tokens": 773727,
+      "output_tokens": 17076,
+      "api_call_count": 11
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 75,
+    "layers": {
+      "betterleaks": 51,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 15,
+      "credentialed_uri": 0,
+      "entropy": 20,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

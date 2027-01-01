@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01EBCSMPTqNQGuHhhz1mm5Di",
+  "agent_id": "ab697ef6964f4bc74",
+  "task_description": "Implement Task 2: litellm-it job",
+  "token_usage": {
+    "input_tokens": 20,
+    "cache_creation_tokens": 84351,
+    "cache_read_tokens": 767682,
+    "output_tokens": 11291,
+    "api_call_count": 10
+  },
+  "started_at": "2027-01-01T22:01:04.123689179Z",
+  "completed_at": "2027-01-01T22:02:37.766341707Z"
+}
