@@ -1,0 +1,61 @@
+# LiteLLM proxy config for the `litellm-it` job in
+# .github/workflows/integration.yml and for tests/live.rs.
+#
+# Every deployment is a mock: no request leaves the proxy, and `fake-key` is
+# not a credential. The master key is a dummy that protects nothing; it is set
+# only so that the proxy enforces auth. The tests refer to the deployment
+# names, so change both together.
+
+model_list:
+  - model_name: mock-fast
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: fake-key
+      mock_response: "Hello from the mock backend."
+
+  - model_name: mock-ctxwindow
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: fake-key
+      mock_response: "litellm.ContextWindowExceededError"
+
+  - model_name: mock-ratelimit
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: fake-key
+      mock_response: "litellm.RateLimitError"
+
+  - model_name: mock-broken
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: fake-key
+      mock_response: "litellm.InternalServerError"
+
+  - model_name: mock-backup
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: fake-key
+      mock_response: "BACKUP-DEPLOYMENT"
+
+  - model_name: mock-tagged
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: fake-key
+      mock_response: "FREE-TIER-DEPLOYMENT"
+      tags: ["free"]
+
+  - model_name: mock-tagged
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: fake-key
+      mock_response: "PAID-TIER-DEPLOYMENT"
+      tags: ["paid"]
+
+router_settings:
+  enable_tag_filtering: true
+
+litellm_settings:
+  drop_params: false
+
+general_settings:
+  master_key: sk-litellm-it-not-a-secret

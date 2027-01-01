@@ -116,6 +116,41 @@ same request path as the rest of the payload, so they can be captured by a
 tracing subscriber or HTTP logging middleware, and can land in your own
 recorded test fixtures or request logs.
 
+## Live suite
+
+`tests/live.rs` checks the provider against a real LiteLLM proxy. Its tests are
+`#[ignore]`d, and the `litellm-it` CI job runs them. The proxy config in
+`tests/fixtures/litellm-it-config.yaml` has only mock deployments, so no
+provider API key is necessary. From the repository root, start the proxy:
+
+```bash
+docker run -d --name litellm -p 127.0.0.1:4000:4000 \
+  -e LITELLM_LOCAL_MODEL_COST_MAP=True \
+  -v "$PWD/crates/paigasus-helikon-providers-litellm/tests/fixtures/litellm-it-config.yaml:/app/config.yaml:ro" \
+  ghcr.io/berriai/litellm:main-stable@sha256:3da50b8ad7c69c7188b1da1bde3c42f0b60d87abdf4d931a374e916dfc041c31 \
+  --config /app/config.yaml --port 4000
+```
+
+Wait until `http://127.0.0.1:4000/health/liveliness` answers, then run the
+suite. The key is the dummy master key from the config.
+
+```bash
+LITELLM_API_BASE=http://127.0.0.1:4000 \
+LITELLM_API_KEY=sk-litellm-it-not-a-secret \
+HELIKON_REQUIRE_LITELLM=1 \
+  cargo test -p paigasus-helikon-providers-litellm --test live -- --include-ignored
+```
+
+Without `LITELLM_API_BASE`, each test prints a skip message and passes.
+`HELIKON_REQUIRE_LITELLM=1` turns that skip into a failure.
+
+Only `live_streaming_turn_ends_with_finish_after_usage` works against an
+arbitrary proxy; set `LITELLM_TEST_MODEL` to one of its model names and run
+that test by name. The other tests need the deployments of the fixture config.
+
+The mock deployments cannot cover streaming tool-call `index`, reasoning
+fields or mid-stream error frames.
+
 ## Limitations
 
 - Chat Completions only. No Responses backend; `previous_response_id` is ignored.
