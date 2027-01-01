@@ -121,7 +121,7 @@ New job `litellm-it` in `integration.yml`, after `temporal-it`. It copies
      the same every run (the implementer confirms the container boots with
      it; if the variable is not honoured on this image, drop it and say so).
      Then poll `http://127.0.0.1:4000/health/liveliness` with
-     `curl -sf --max-time 5` every 2 s for up to 120 s, leaving the loop at
+     `curl -sf --max-time 5` every 2 s for up to 60 polls, leaving the loop at
      once if the container has exited. After liveliness, one request to
      `/v1/models` with the master key must list `mock-fast`: liveliness says
      the process is up, the model list says the config was loaded. On any
