@@ -1,0 +1,33 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "462babb3cac0",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-523-add-a-signal-only-litellm-it-ci-job-using-a",
+  "checkpoints_count": 2,
+  "files_touched": [
+    ".github/workflows/integration.yml"
+  ],
+  "sessions": [
+    {
+      "metadata": "/46/2babb3cac0/0/metadata.json",
+      "transcript": "/46/2babb3cac0/0/full.jsonl",
+      "compact_transcript": "/46/2babb3cac0/0/transcript.jsonl",
+      "content_hash": "/46/2babb3cac0/0/content_hash.txt",
+      "prompt": "/46/2babb3cac0/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 87,
+    "layers": {
+      "betterleaks": 51,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 18,
+      "credentialed_uri": 0,
+      "entropy": 29,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
