@@ -1034,7 +1034,12 @@ impl OperatorRun {
 /// The text of the tool result that the model got in its second request.
 fn tool_result_seen(requests: &RequestLog) -> String {
     let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 2, "two model requests: {requests:?}");
+    // A request can hold a result of 3 MB, so print only the count.
+    assert!(
+        requests.len() == 2,
+        "two model requests, got {}",
+        requests.len()
+    );
     requests[1]
         .iter()
         .find_map(|item| match item {
@@ -3337,11 +3342,11 @@ async fn a_large_tool_result_completes_with_the_claim_check() {
     let result = run.result.expect("the run completes with the claim check");
     assert_eq!(result.final_output, "done");
     let seen = tool_result_seen(&run.requests);
+    // Not `assert_eq!`: it prints the two strings of 3 MB.
     assert!(
-        seen.starts_with(BIG_RESULT_PREFIX) && seen.len() >= BIG_RESULT_BYTES,
-        "the model did not get the complete result: {} bytes, starts with {:?}",
-        seen.len(),
-        seen.chars().take(200).collect::<String>()
+        seen == big_result(),
+        "the model did not get the complete result: {} bytes, expected {BIG_RESULT_BYTES}",
+        seen.len()
     );
     assert_eq!(run.tool_calls, 1, "tool ran once");
     let sizes = blob_sizes(blobs.path());
@@ -3357,6 +3362,10 @@ async fn a_large_tool_result_completes_with_the_claim_check() {
 /// The dev server reports its blob size limit (2 MiB) for the namespace. The
 /// SDK worker then refuses the activity result before it sends it, and fails
 /// the attempt with a retryable `PayloadsTooLarge` failure.
+///
+/// The exact attempt count and the `PayloadsTooLarge` type depend on the server
+/// reporting its payload limits to the worker. The Temporal CLI version that
+/// `.github/workflows/integration.yml` pins does this.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_large_tool_result_fails_without_the_claim_check() {
     let Some(addr) = gate() else {

@@ -250,6 +250,20 @@ mod tests {
         assert_eq!(names(&sub), [key().as_str()]);
     }
 
+    #[tokio::test]
+    async fn a_failed_rename_is_an_error_and_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsBlobStore::open(dir.path()).unwrap();
+        // A file cannot be renamed onto a directory.
+        std::fs::create_dir_all(path(dir.path(), &key())).unwrap();
+        assert!(matches!(
+            store.put(&key(), b"blob").await,
+            Err(BlobStoreError::Other(_))
+        ));
+        let sub = dir.path().join(&key().as_str()[..2]);
+        assert_eq!(names(&sub), [key().as_str()]);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn puts_of_one_key_at_the_same_time_all_succeed() {
         let dir = tempfile::tempdir().unwrap();

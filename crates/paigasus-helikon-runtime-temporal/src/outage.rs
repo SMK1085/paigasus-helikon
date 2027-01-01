@@ -1,7 +1,9 @@
 //! The wait for the result of a run, with recovery after a server outage.
 //!
 //! An RPC error of the wait does not tell how the workflow ended. [`wait_result`]
-//! then probes the server and waits again. Each outage has a time limit.
+//! then probes the server and waits again. Each outage has a time limit. A
+//! transient blob-store failure of the claim check is handled the same way, with
+//! its own time limit.
 
 use std::time::Duration;
 
@@ -201,8 +203,8 @@ impl Outage {
 /// or more closes it.
 ///
 /// A failing blob store has its own clock, because a wait that fails slowly
-/// closes each outage. The clock starts at the first store failure and stops at
-/// a failure of another kind. It also ends the wait at the outage limit.
+/// closes each outage. The clock starts at the first store failure, and a failed
+/// wait of another kind clears it. It also ends the wait at the outage limit.
 ///
 /// The error is a [`RunOutcomeUnknown`], or the text of an ended workflow.
 pub(crate) async fn wait_result<R: WorkflowRun + ?Sized>(
@@ -626,6 +628,22 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn another_failure_clears_the_store_clock() {
+        // The store waits end at 12 s and 94 s, so a clock that the transient
+        // error does not clear is above the limit at the second one.
+        let waits = [
+            after(12.0, store()),
+            after(70.0, transient()),
+            after(12.0, store()),
+        ];
+        let run = Script::new(waits, ok());
+        run.wait(Duration::from_secs(60))
+            .await
+            .expect("the run is Ok");
+        assert_eq!(run.elapsed(), 94_000);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_long_wait_before_a_store_failure_does_not_count() {
         let run = Script::new([after(1000.0, store())], ok());
         run.wait(Duration::from_secs(60))
@@ -723,6 +741,7 @@ mod tests {
             (not_found(), Some(OutcomeUnknownReason::NotFound)),
             (unreadable(), Some(OutcomeUnknownReason::Unreadable)),
             (ended(), None),
+            (store(), Some(OutcomeUnknownReason::LimitReached)),
         ] {
             let run = Script::new([], step);
             let result = run.wait(Duration::ZERO).await;
@@ -743,7 +762,7 @@ mod tests {
     }
 
     #[test]
-    fn a_transient_store_error_of_the_result_is_transient() {
+    fn a_transient_store_error_of_the_result_is_a_store_failure() {
         let sort = |error| classify_result(&WorkflowGetResultError::PayloadConversion(error));
         let wrap = |cause| {
             let error = ClaimCheckError::new(Operation::Get, None, cause);
