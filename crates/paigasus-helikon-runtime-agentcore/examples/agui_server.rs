@@ -6,6 +6,7 @@
 //! cargo run -p paigasus-helikon-runtime-agentcore --example agui_server --features ag-ui
 //!
 //! curl -s localhost:8080/healthz
+//! curl -s localhost:8080/.well-known/paigasus-helikon.json
 //!
 //! # The answer is an SSE stream of AG-UI events, with one call of the tool `add`.
 //! curl -N -X POST localhost:8080/ag-ui -H "Authorization: Bearer $AGENT_BEARER" \
@@ -276,7 +277,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| "127.0.0.1:8080".to_owned());
     let listener = tokio::net::TcpListener::bind(&address).await?;
     tracing::info!("AG-UI at http://{}/ag-ui", listener.local_addr()?);
-    let app = server.agui_route("/ag-ui").auth(Arc::new(auth)).router();
+    let app = server
+        .agui_route("/ag-ui")
+        .auth(Arc::new(auth))
+        // A hint for tools that this agent uses Helikon. It is outside the authentication.
+        .marker_route(true)
+        .router();
     axum::serve(listener, app).await?;
     Ok(())
 }

@@ -175,7 +175,7 @@ let server = AgentServer::<()>::builder()
 - The layer reads the value one time. Restart the server after a change.
 - All callers share the value, so the layer inserts no `Principal`. A request with `X-Session-Id` gets `403`, unless you call `.allow_unbound_sessions()`.
 
-For a complete server, see [Behind the Paigasus gateway](./behind-paigasus-gateway.md).
+For a complete server, see the example `bearer_server` of `paigasus-helikon-runtime-axum`. For a server that the Paigasus gateway can run, see [Behind the Paigasus gateway](./behind-paigasus-gateway.md).
 
 ### Security note
 
