@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "8a7a4ee4d0f9",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-523-add-a-signal-only-litellm-it-ci-job-using-a",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/plans/2027-01-01-sma-523-litellm-it-ci-job.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/8a/7a4ee4d0f9/0/metadata.json",
+      "transcript": "/8a/7a4ee4d0f9/0/full.jsonl",
+      "compact_transcript": "/8a/7a4ee4d0f9/0/transcript.jsonl",
+      "content_hash": "/8a/7a4ee4d0f9/0/content_hash.txt",
+      "prompt": "/8a/7a4ee4d0f9/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 32631,
+    "cache_read_tokens": 1519870,
+    "output_tokens": 13507,
+    "api_call_count": 8
+  },
+  "redaction": {
+    "replacements": 59,
+    "layers": {
+      "betterleaks": 51,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 12,
+      "credentialed_uri": 0,
+      "entropy": 7,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
