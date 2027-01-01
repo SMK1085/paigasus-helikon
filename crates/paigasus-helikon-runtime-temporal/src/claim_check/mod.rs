@@ -127,14 +127,38 @@
 //!   workflow task.
 //! - Each offloaded activity start on a worker waits for one `get`. The activity
 //!   poll loop gives out the tasks in sequence, so a slow store limits the start
-//!   rate of a worker.
+//!   rate of a worker. The same loop also delivers cancellations, so a slow
+//!   store delays them.
 //! - The Temporal Web UI shows the reference, not the content. To read the
 //!   content, get the blob by its key.
 //!
 //! One store call has a time limit of [`DEFAULT_ATTEMPT_TIMEOUT`]
 //! ([`ClaimCheckCodec::with_attempt_timeout`] changes it). `put` and `get` get
 //! up to 3 attempts, with a wait of 100 ms and then 400 ms. With the default
-//! limit, the worst case for one payload is 6.5 s.
+//! limit, the worst case for one payload is 6.5 s. Several offloaded payloads in
+//! one task add up, against the workflow task timeout of 10 s.
+//!
+//! A replay runs the codec again. A worker replays a workflow after a worker
+//! restart, after a deploy, after an eviction from the workflow cache, and for a
+//! query that reaches a worker without the run in its cache. The codec then runs
+//! for the whole history: one `get` for each offloaded activity result and one
+//! full `put` for each offloaded activity input, in sequence, inside one
+//! workflow task.
+//!
+//! - The blob store gets the bytes of all offloaded inputs again on each replay.
+//!   The 64 MB above is the number without a replay.
+//! - A replay must fit in the workflow task timeout. It is 10 s by default, and
+//!   this crate does not set it. Rule of thumb: the store time for one turn,
+//!   multiplied by the number of turns, must stay below it. With about 200 ms of
+//!   store time for one turn, a run reaches 10 s at 50 turns.
+//! - The server gives out a task that timed out again. That task can time out
+//!   again, so the run then makes no progress.
+//! - Use a fast store close to the workers.
+//! - Keep runs short enough with
+//!   [`RunConfig::max_turns`](paigasus_helikon_core::RunConfig::max_turns).
+//! - Keep runs in the workflow cache of the worker. The cache of the SDK holds
+//!   1000 runs by default, and this crate has no setting for it. Run enough
+//!   workers that the open runs of each worker fit.
 //!
 //! A codec error holds the operation, the key if one is known, and a fixed text.
 //! It holds no payload bytes and no text of the store error, because it can go
@@ -159,8 +183,11 @@
 //!   error, the runner tries again. It gives up with `RunOutcomeUnknown` when
 //!   the store has failed for the outage limit (see
 //!   [Server Outages](crate#server-outages)). A limit of zero turns the retry
-//!   off. A transient store error of a live events query makes the runner poll
-//!   again.
+//!   off. A transient store error of the client on a live events query makes the
+//!   runner poll again. If the worker cannot store the query page, the query
+//!   fails on the worker. The runner counts that as a failed handler. After 3
+//!   such failures in sequence the live events stop, and the events arrive at
+//!   the end of the run.
 //! - A blob that is gone or changed fails each read. Get the key from the error
 //!   on the tracing target.
 //!   - A workflow task that cannot decode is retried with no limit, whatever the

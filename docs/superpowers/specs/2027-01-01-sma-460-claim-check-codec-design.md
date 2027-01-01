@@ -72,8 +72,9 @@ Each fact is from the source at the pinned versions (`temporalio-* 1.0.0`,
    - The client: the workflow input at start, the run result, the query
      input and the query result (`temporalio-client`, `lib.rs`,
      `workflow_handle.rs`).
-   - The workflow code sees decoded payloads. The codec is not part of the
-     replay.
+   - The workflow code sees decoded payloads, and the codec does not affect
+     determinism. But the worker runs the codec again for each payload during
+     a replay.
 4. The codec gets a `SerializationContextData`. It gives the kind
    (workflow, activity, none), but no workflow id and no run id. A blob key
    thus cannot contain them.
@@ -447,6 +448,13 @@ With the claim check on:
 - Each `call_model` input is still the full conversation. The blob store
   thus gets a number of bytes that grows with the square of the number of
   turns. A run of 50 turns with 50 KB for each turn writes about 64 MB.
+  This is the number without a replay.
+- A replay runs the codec again for the whole history: one `get` for each
+  offloaded activity result and one full `put` for each offloaded activity
+  input, in sequence, inside one workflow task. It must fit in the workflow
+  task timeout (10 s by default; this crate does not set it). With about
+  200 ms of store time for one turn, a run reaches 10 s at 50 turns. A task
+  that times out is given out again and can time out again.
 - The limits that stay are the context window of the model, the memory of
   the worker, and the gRPC message limit for the sum of the payloads in one
   workflow task.

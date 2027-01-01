@@ -22,6 +22,11 @@ use super::{BlobKey, BlobStore, BlobStoreError};
 /// with the name `.tmp-<uuid>` in a 2-character directory. The file is
 /// harmless. Your lifetime rule by age must also remove these files.
 ///
+/// A store call that the time limit of the codec cuts off leaves its file
+/// operation running on a blocking thread. On a mount that hangs (for example a
+/// hard NFS mount), each attempt can hold one more thread, until the blocking
+/// pool is full. Use a mount with its own I/O timeout.
+///
 /// On unix, the store creates a directory with the mode `0700` and a file with
 /// the mode `0600`. Each client and each worker must thus run as the same user.
 #[derive(Debug, Clone)]
