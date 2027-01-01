@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_017Zz55bRi5kZKuuNLPzdjqS",
+  "agent_id": "ac35642a2e7e955d9",
+  "subagent_type": "general-purpose",
+  "task_description": "Implement Task 1: bedrock capture",
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 124934,
+    "cache_read_tokens": 1355266,
+    "output_tokens": 17240,
+    "api_call_count": 13
+  },
+  "started_at": "2026-12-30T12:18:08.500301+01:00",
+  "completed_at": "2027-01-01T12:48:26.122525+01:00"
+}
