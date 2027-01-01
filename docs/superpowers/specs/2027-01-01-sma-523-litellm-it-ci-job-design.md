@@ -138,9 +138,12 @@ New job `litellm-it` in `integration.yml`, after `temporal-it`. It copies
      and pass.
   11. **Self-test the guard.** Runs the same command without
       `LITELLM_API_BASE` (it is scoped to step 10). The step passes only if
-      all three hold: the command fails; its output contains the guard's
-      panic text `HELIKON_REQUIRE_LITELLM=1 but LITELLM_API_BASE`; and the
-      `test result:` line reports `0 passed`. The last condition means
+      all three hold: the command fails; the `test result:` line reports
+      `0 passed`; and the guard's panic text
+      `HELIKON_REQUIRE_LITELLM=1 but LITELLM_API_BASE` appears once for each
+      failed test (added after the local CodeRabbit review: a single match
+      would let one test that fails for another reason borrow the text of
+      the others). The `0 passed` condition means
       **every** test must go through `gate()`: a test added later that
       returns early without it would pass here and turn this step red. Both
       checks go beyond `temporal-it`'s version, which accepts a failure for
