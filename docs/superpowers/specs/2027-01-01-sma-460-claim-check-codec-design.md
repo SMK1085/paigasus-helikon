@@ -294,8 +294,9 @@ text. It never holds payload bytes, and it never holds the text of the
 store error. The store error can hold a path or a URL, and the message can
 go into the history (facts 7 and 9).
 
-The codec writes the store error to `tracing::error!` with the target
-`paigasus::runtime_temporal::claim_check`.
+The codec writes the store error to `tracing` with the target
+`paigasus::runtime_temporal::claim_check`, at `WARN` for an attempt that it
+tries again and at `ERROR` for the last failed attempt.
 
 `is_transient()` is `true` for an error or a timeout of a store call.
 `NotFound` to a write counts as a store error, so it is transient.

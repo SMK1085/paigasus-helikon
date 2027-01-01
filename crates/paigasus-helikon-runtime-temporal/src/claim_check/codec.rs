@@ -162,7 +162,8 @@ impl ClaimCheckCodec {
     /// The last failure decides the cause of the error. `not_found` is the
     /// cause for [`BlobStoreError::NotFound`]: a read then has no blob, but a
     /// write only failed. Each failure goes to the log, because the store error
-    /// must not leave the process.
+    /// must not leave the process. The last failure is an `ERROR`, and each
+    /// failure before it is a `WARN`.
     async fn attempt<T, F, Fut>(
         &self,
         operation: Operation,
@@ -184,15 +185,26 @@ impl ClaimCheckCodec {
                     Err(_) => (Cause::Timeout, None),
                 };
             let error = ClaimCheckError::new(operation, Some(key.clone()), cause);
-            tracing::error!(
-                target: "paigasus::runtime_temporal::claim_check",
-                %operation,
-                %key,
-                %error,
-                store_error = store_error.map(tracing::field::display),
-                "a blob store call failed"
-            );
-            match waits.next() {
+            let wait = waits.next();
+            // The level of a `tracing` callsite is a constant.
+            macro_rules! log_failure {
+                ($log:ident) => {
+                    tracing::$log!(
+                        target: "paigasus::runtime_temporal::claim_check",
+                        %operation,
+                        %key,
+                        %error,
+                        store_error = store_error.map(tracing::field::display),
+                        "a blob store call failed"
+                    )
+                };
+            }
+            if wait.is_some() {
+                log_failure!(warn);
+            } else {
+                log_failure!(error);
+            }
+            match wait {
                 Some(wait) => tokio::time::sleep(wait).await,
                 None => return Err(error),
             }
@@ -663,12 +675,33 @@ mod tests {
             let lines = std::mem::take(&mut *self.0.lock().unwrap());
             for line in &lines {
                 assert!(
-                    line.starts_with("ERROR paigasus::runtime_temporal::claim_check "),
+                    line.contains(" paigasus::runtime_temporal::claim_check "),
                     "{line}"
                 );
             }
             lines
         }
+    }
+
+    /// The first word of each captured line.
+    fn levels(lines: &[String]) -> Vec<&str> {
+        lines
+            .iter()
+            .filter_map(|line| line.split(' ').next())
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failure_that_recovers_writes_no_error_line() {
+        let (events, _second, _guard) = Events::capture();
+        let store = Arc::new(ScriptedStore::default());
+        store.fail_first.store(1, Ordering::SeqCst);
+
+        encode(&codec(&store), vec![big()]).await.unwrap();
+
+        assert_eq!(puts(&store), 2);
+        let lines = events.take();
+        assert_eq!(levels(&lines), ["WARN"], "{lines:?}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -683,7 +716,7 @@ mod tests {
         assert!(!error.to_string().contains("STORE-SECRET"), "{error}");
 
         let lines = events.take();
-        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(levels(&lines), ["WARN", "WARN", "ERROR"], "{lines:?}");
         for line in lines {
             assert!(line.contains(STORE_SECRET), "{line}");
             assert!(line.contains("operation=get"), "{line}");
@@ -700,7 +733,7 @@ mod tests {
         codec(&store).verify_store().await.unwrap_err();
 
         let lines = events.take();
-        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(levels(&lines), ["ERROR"], "{lines:?}");
         let key = BlobKey::of(VERIFY_BLOB);
         assert!(lines[0].contains("operation=verify"), "{lines:?}");
         assert!(lines[0].contains(&format!("key={key}")), "{lines:?}");
@@ -740,7 +773,7 @@ mod tests {
         ] {
             decode_error(&codec(&store), reference_with(body)).await;
             let lines = events.take();
-            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert_eq!(levels(&lines), ["ERROR"], "{lines:?}");
             let line = &lines[0];
             assert!(line.contains("operation=parse"), "{line}");
             assert!(line.contains(cause), "{line}");

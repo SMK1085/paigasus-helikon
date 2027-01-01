@@ -103,6 +103,12 @@ fn classify_code(code: Code, error: String) -> WaitFailure {
     }
 }
 
+/// `true` for a failure that the log reports as a problem with the Temporal
+/// server. A blob store failure is not one.
+fn counts_as_server_outage(failure: &WaitFailure) -> bool {
+    !matches!(failure, WaitFailure::Store(_))
+}
+
 /// How one run handles its outages.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct OutagePolicy {
@@ -133,6 +139,8 @@ struct Outage {
     /// The first `NotFound` after the last transient error.
     not_found_since: Option<Instant>,
     failures: u32,
+    /// This outage is in the number of server outages of the run.
+    counted: bool,
     /// The log has the line for the first successful probe after the warning.
     answer_logged: bool,
 }
@@ -144,6 +152,7 @@ impl Outage {
             pause: Duration::ZERO,
             not_found_since: None,
             failures: 0,
+            counted: false,
             answer_logged: false,
         }
     }
@@ -242,7 +251,9 @@ pub(crate) async fn wait_result<R: WorkflowRun + ?Sized>(
         if wait_started.elapsed() >= RECOVERED_AFTER {
             outage = None;
         }
-        if outage.is_none() {
+        let outage = outage.get_or_insert_with(Outage::start);
+        if counts_as_server_outage(&failure) && !outage.counted {
+            outage.counted = true;
             outages += 1;
             if outages == MANY_OUTAGES {
                 tracing::warn!(
@@ -255,7 +266,6 @@ pub(crate) async fn wait_result<R: WorkflowRun + ?Sized>(
                 );
             }
         }
-        let outage = outage.get_or_insert_with(Outage::start);
         recover(run, &ids, policy, outage, failure).await?;
     }
 }
@@ -268,6 +278,8 @@ async fn recover<R: WorkflowRun + ?Sized>(
     outage: &mut Outage,
     mut failure: WaitFailure,
 ) -> Result<(), RunError> {
+    // After a store failure, a good probe does not tell that the server was away.
+    let server_started = counts_as_server_outage(&failure);
     loop {
         match failure {
             WaitFailure::Ended(_) | WaitFailure::Unreadable(_) => {
@@ -306,7 +318,9 @@ async fn recover<R: WorkflowRun + ?Sized>(
         match tokio::time::timeout(left, probe).await {
             Err(_) => return Err(limit_reached(ids, &failure)),
             Ok(Ok(())) => {
-                outage.note_answer(ids);
+                if server_started {
+                    outage.note_answer(ids);
+                }
                 return Ok(());
             }
             Ok(Err(next)) => failure = next,
@@ -778,6 +792,20 @@ mod tests {
             sort(PayloadConversionError::WrongEncoding),
             WaitFailure::Unreadable(_)
         ));
+    }
+
+    #[test]
+    fn a_store_failure_is_not_a_server_outage() {
+        let text = || "m".to_owned();
+        assert!(!counts_as_server_outage(&WaitFailure::Store(text())));
+        for failure in [
+            WaitFailure::Ended(text()),
+            WaitFailure::Unreadable(text()),
+            WaitFailure::NotFound(text()),
+            WaitFailure::Transient(text()),
+        ] {
+            assert!(counts_as_server_outage(&failure), "{failure:?}");
+        }
     }
 
     #[test]

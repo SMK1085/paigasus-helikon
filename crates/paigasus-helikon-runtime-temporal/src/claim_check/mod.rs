@@ -162,8 +162,10 @@
 //!
 //! A codec error holds the operation, the key if one is known, and a fixed text.
 //! It holds no payload bytes and no text of the store error, because it can go
-//! into the history. The store error goes to `tracing` at the `ERROR` level,
-//! with the target `paigasus::runtime_temporal::claim_check`.
+//! into the history. The store error goes to `tracing` with the target
+//! `paigasus::runtime_temporal::claim_check`: at the `WARN` level for an attempt
+//! that the codec tries again, and at the `ERROR` level for the last failed
+//! attempt.
 //!
 //! [`ClaimCheckError::is_transient`] is `true` for an error or a timeout of a
 //! store call. A `NotFound` answer to a write is such an error. It is `false`
