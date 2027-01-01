@@ -159,13 +159,16 @@ New job `litellm-it` in `integration.yml`, after `temporal-it`. It copies
   13. **Dump the proxy log**
       (`if: always() && (steps.proxy.outcome == 'failure' || steps.suite.outcome == 'failure')`):
       `docker logs litellm`, tolerant of a missing container.
-- **Reading the record for promotion.** An "executed run" is one where
-  `decide` gave `run=true`; a path-filtered run is green and counts for
-  nothing. A red `suite` step is a flake or a finding and counts against the
-  "at most 1 flake" bar. A red `build`, `pull` or `proxy` step is an
-  infrastructure failure: it is recorded, it does not count as a suite flake,
-  and it does not count as a green run either. (My call; Sven can overrule it
-  at promotion time.)
+- **Reading the record for promotion.** An "executed run" is one where the
+  `suite` step ran, that is, its outcome is `success` or `failure`. A
+  path-filtered run is green and counts for nothing. A run that stopped at
+  `build`, `pull` or `proxy` is an infrastructure failure: it is in the
+  summary, but it is not an executed run, so it is in neither the numerator
+  nor the denominator of the bar (20 failed pulls are not "20 executed runs
+  with no flake"). A red `suite` step is a flake or a finding and counts
+  against the "at most 1 flake" bar. An executed run is green only if the
+  `guard` step passed too. (My call, tightened after the CodeRabbit review of
+  the PR; Sven can overrule it at promotion time.)
 - `127.0.0.1`, not `localhost`, for the same dual-stack reason as
   `temporal-it`.
 - No new permissions. The image is public on ghcr.io; no login step.
