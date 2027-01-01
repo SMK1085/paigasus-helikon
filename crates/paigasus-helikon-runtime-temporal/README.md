@@ -136,7 +136,7 @@ use std::sync::Arc;
 use paigasus_helikon_runtime_temporal::claim_check::{ClaimCheckCodec, FsBlobStore};
 use temporalio_client::{Client, ClientOptions};
 
-let store = Arc::new(FsBlobStore::open("/mnt/helikon-blobs")?);
+let store = Arc::new(FsBlobStore::open("/mnt/helikon/blobs")?);
 let codec = ClaimCheckCodec::new(store);
 codec.verify_store().await?;
 let options = ClientOptions::new("default")
@@ -146,12 +146,16 @@ let client = Client::new(connection, options)?;
 // Give `client` to TemporalRunner::new and to the worker builder, as before.
 ```
 
+Use a subdirectory inside the mount as the root, not the mount point: a mount point with no mount is usually an empty directory that exists, and the store then writes to the local disk. On unix, each client and each worker must run as the same user, because `FsBlobStore` creates files with the mode `0600` and directories with the mode `0700`.
+
 A fleet that runs now must turn it on in two steps:
 
 1. Deploy each client and each worker with `ClaimCheckCodec::read_only()`, and call `verify_store()` at start.
 2. Deploy each client and each worker without `read_only()`.
 
-The codec never deletes a blob, so set a lifetime rule on the store that keeps a blob longer than the Temporal retention plus the longest run.
+In step 1, make the codec with `let codec = ClaimCheckCodec::new(store).read_only();`.
+
+The codec never deletes a blob, so set a lifetime rule on the store that keeps a blob longer than the Temporal retention plus the longest run. A run has no time limit by default, so set `RunConfig::timeout` and use that value in the rule.
 
 See the [`claim_check` module docs](https://docs.rs/paigasus-helikon-runtime-temporal/latest/paigasus_helikon_runtime_temporal/claim_check/index.html) for the rollback steps, the failure behavior and the limits.
 

@@ -144,6 +144,9 @@ impl BlobKey {
 impl std::str::FromStr for BlobKey { /* accepts only ^[0-9a-f]{64}$ */ }
 impl std::fmt::Display for BlobKey { /* ... */ }
 
+/// The `FromStr` error of `BlobKey`.
+pub struct InvalidBlobKey;
+
 #[non_exhaustive]
 pub enum BlobStoreError {
     /// The store has no blob with this key.
@@ -175,8 +178,10 @@ impl FsBlobStore {
 /// The error inside the `PayloadConversionError::EncodingError` that the codec returns.
 pub struct ClaimCheckError { /* ... */ }
 impl ClaimCheckError {
-    /// `true` for a store failure that can go away (an error or a timeout of `put` or `get`).
-    /// `false` for an integrity error and for a reference that the codec cannot parse.
+    /// `true` for a store error or a timeout of a store call, and for a `NotFound`
+    /// answer to a write.
+    /// `false` for a blob that a read does not find after the 3 attempts, for an
+    /// integrity error and for a reference that cannot be parsed.
     pub fn is_transient(&self) -> bool;
 }
 
@@ -204,7 +209,7 @@ pub const DEFAULT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
 Use:
 
 ```rust
-let store = Arc::new(FsBlobStore::open("/mnt/helikon-blobs")?);
+let store = Arc::new(FsBlobStore::open("/mnt/helikon/blobs")?);
 let codec = ClaimCheckCodec::new(store);
 codec.verify_store().await?;
 let options = ClientOptions::new("default")
@@ -213,6 +218,8 @@ let options = ClientOptions::new("default")
 let client = Client::new(connection, options)?;
 // Give `client` to TemporalRunner::new and to the worker builder, as before.
 ```
+
+The root is a subdirectory inside the mount, not the mount point.
 
 `BlobKey` has no public constructor other than `FromStr`. A store thus
 never gets a key that is not 64 hex characters.
@@ -326,7 +333,8 @@ Its documentation says that it does not work between two processes.
   modification time of that file to now and returns a success.
 - `get` of a key with no file returns `NotFound`.
 - On unix, a directory that the store creates has the mode `0700` and a
-  file has the mode `0600`.
+  file has the mode `0600`. Each client and each worker must thus run as
+  the same unix user.
 - The store builds a path only from a `BlobKey`. A key is 64 hex
   characters, so a path cannot leave the root.
 - Its documentation says that each client and each worker must see the
@@ -357,8 +365,9 @@ The two-step rollout is mandatory for a fleet that runs now.
 
 1. Deploy each client and each worker with `ClaimCheckCodec::read_only()`,
    and call `verify_store()` at start. No reference exists yet. Each
-   process can now read one, and each process has proved that it reaches
-   the store.
+   process can now read one. `verify_store()` proves that the process can
+   write to and read from its own configured store. It does not prove that
+   two processes use the same store.
 2. Deploy each client and each worker without `read_only()`.
 
 What occurs when a process without the codec gets a reference:
@@ -453,10 +462,17 @@ Store failures:
 - A longer failure while a tool result is encoded makes the server run the
   tool again. This is the same rule as "Tool idempotency under
   crash-retry".
-- A blob that is gone or changed does not end the run. Its task fails on
-  each attempt. With the default retry policy the run retries with no end.
-  The operator gets the error on the tracing target and must terminate the
-  run.
+- A blob that is gone or changed fails each read. The operator gets the
+  error on the tracing target.
+  - A failed decode of a workflow task is retried with no limit, whatever
+    the retry policy.
+  - An activity that cannot decode its input fails on each attempt. With the
+    default retry policy it retries with no end, and the operator must
+    terminate the run.
+  - With a finite `maximum_attempts` the attempts run out. For `call_model`
+    the run then ends as failed. For `invoke_tool` the model gets a tool
+    error. `render_instructions` has no retry setting, so it always retries
+    with no end.
 
 ## 7. Tests
 

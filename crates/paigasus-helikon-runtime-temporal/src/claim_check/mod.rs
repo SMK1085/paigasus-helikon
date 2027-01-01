@@ -27,7 +27,7 @@
 //! # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! # let target = url::Url::parse("http://localhost:7233")?;
 //! # let connection = Connection::connect(ConnectionOptions::new(target).build()).await?;
-//! let store = Arc::new(FsBlobStore::open("/mnt/helikon-blobs")?);
+//! let store = Arc::new(FsBlobStore::open("/mnt/helikon/blobs")?);
 //! let codec = ClaimCheckCodec::new(store);
 //! codec.verify_store().await?;
 //! let options = ClientOptions::new("default")
@@ -39,6 +39,10 @@
 //! # }
 //! ```
 //!
+//! Use a subdirectory inside the mount as the root, not the mount point. A mount
+//! point with no mount is usually an empty directory that exists, and the store
+//! then writes to the local disk.
+//!
 //! # Rollout
 //!
 //! A fleet that runs now must use two deploy steps. No drain is necessary.
@@ -46,9 +50,19 @@
 //! 1. Deploy each client and each worker with
 //!    [`ClaimCheckCodec::read_only`], and call
 //!    [`ClaimCheckCodec::verify_store`] at start. No reference exists yet. Each
-//!    process can now read one, and each process has proved that it reaches the
-//!    store. `verify_store` writes a small test blob, also in read-only mode.
+//!    process can now read one. `verify_store` writes a small test blob, also in
+//!    read-only mode, and reads it back.
 //! 2. Deploy each client and each worker without `read_only()`.
+//!
+//! `read_only()` changes a codec that you made:
+//! `let codec = ClaimCheckCodec::new(store).read_only();`
+//!
+//! `verify_store` proves that this process can write to and read from its own
+//! configured store. It does not prove that two processes use the same store.
+//!
+//! On unix, [`FsBlobStore`] creates files with the mode `0600` and directories
+//! with the mode `0700`. Each client and each worker must thus run as the same
+//! user.
 //!
 //! This table shows what occurs when a process without the codec gets a
 //! reference.
@@ -144,13 +158,22 @@
 //! - While a client cannot read the run result because of a transient store
 //!   error, the runner tries again. It gives up with `RunOutcomeUnknown` when
 //!   the store has failed for the outage limit (see
-//!   [Server Outages](crate#server-outages)). A transient store error of a live
-//!   events query makes the runner poll again.
-//! - A blob that is gone or changed does not end the run by itself. On a worker,
-//!   its task fails on each attempt. With the default retry policy the run
-//!   retries with no end. Get the key from the error on the tracing target, and
-//!   terminate the run. On a client, the runner cannot read the result, and the
-//!   run ends with `RunOutcomeUnknown` at once.
+//!   [Server Outages](crate#server-outages)). A limit of zero turns the retry
+//!   off. A transient store error of a live events query makes the runner poll
+//!   again.
+//! - A blob that is gone or changed fails each read. Get the key from the error
+//!   on the tracing target.
+//!   - A workflow task that cannot decode is retried with no limit, whatever the
+//!     retry policy.
+//!   - An activity that cannot decode its input fails on each attempt. With the
+//!     default retry policy it retries with no end, and you must terminate the
+//!     run.
+//!   - With a finite `maximum_attempts` the attempts run out. For `call_model`
+//!     the run then ends as failed. For `invoke_tool` the model gets a tool
+//!     error. `render_instructions` has no retry setting, so it always retries
+//!     with no end.
+//!   - A client cannot read the run result, and the run ends with
+//!     `RunOutcomeUnknown` at once.
 //!
 //! # Live events
 //!
@@ -174,9 +197,10 @@
 //! use std::sync::Arc;
 //!
 //! use futures::future::BoxFuture;
-//! use paigasus_helikon_runtime_temporal::claim_check::ClaimCheckCodec;
+//! use paigasus_helikon_runtime_temporal::claim_check::{ClaimCheckCodec, ClaimCheckError};
 //! use temporalio_common::data_converters::{
-//!     PayloadCodec, PayloadConversionError, SerializationContextData,
+//!     DataConverter, DefaultFailureConverter, PayloadCodec, PayloadConversionError,
+//!     PayloadConverter, SerializationContextData,
 //! };
 //! use temporalio_common::protos::temporal::api::common::v1::Payload;
 //!
@@ -207,6 +231,24 @@
 //!         let context = context.clone();
 //!         Box::pin(async move { encryption.decode(&context, fetched.await?).await })
 //!     }
+//! }
+//!
+//! async fn data_converter(
+//!     encryption: Arc<dyn PayloadCodec + Send + Sync>,
+//!     claim_check: ClaimCheckCodec,
+//! ) -> Result<DataConverter, ClaimCheckError> {
+//!     // Check the store before you compose the codecs.
+//!     claim_check.verify_store().await?;
+//!     let composed = EncryptedClaimCheck {
+//!         encryption,
+//!         claim_check,
+//!     };
+//!     // Give this to `ClientOptions::data_converter`.
+//!     Ok(DataConverter::new(
+//!         PayloadConverter::default(),
+//!         DefaultFailureConverter::default(),
+//!         composed,
+//!     ))
 //! }
 //! # fn main() {}
 //! ```
