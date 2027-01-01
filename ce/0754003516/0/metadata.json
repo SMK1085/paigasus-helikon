@@ -238,6 +238,68 @@
         "label": "Skill: feature-factory:slop-review",
         "default_collapsed": true
       }
+    },
+    {
+      "id": "claude-skill-toolu_015dHEkk3vzNAaBukby47ZzC",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "feature-factory:local-review"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "8f62acbaf00a",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 2320,
+        "end": 2321,
+        "entry_ids": [
+          "136ab000-298f-4972-9d76-42fe9cfb85d8"
+        ],
+        "tool_use_id": "toolu_015dHEkk3vzNAaBukby47ZzC"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_015dHEkk3vzNAaBukby47ZzC"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: feature-factory:local-review",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01NWGJpJEY7zXwmTFVpjKNMG",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "feature-factory:coderabbit-loop"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "8f62acbaf00a",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 2360,
+        "end": 2361,
+        "entry_ids": [
+          "a0074bd0-5f64-4a9b-9ef0-3888038a57ea"
+        ],
+        "tool_use_id": "toolu_01NWGJpJEY7zXwmTFVpjKNMG"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01NWGJpJEY7zXwmTFVpjKNMG"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: feature-factory:coderabbit-loop",
+        "default_collapsed": true
+      }
     }
   ],
   "session_metrics": {
