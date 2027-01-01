@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01LdF8p8GyFg9ugQZ3MJkE6Q",
+  "agent_id": "a33d32da9e8841617",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix wave after whole-branch review",
+  "token_usage": {
+    "input_tokens": 28,
+    "cache_creation_tokens": 131303,
+    "cache_read_tokens": 1362091,
+    "output_tokens": 15244,
+    "api_call_count": 14
+  },
+  "started_at": "2027-01-01T18:43:39.382895131Z",
+  "completed_at": "2027-01-01T18:46:33.419237185Z"
+}
