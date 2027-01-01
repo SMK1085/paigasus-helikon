@@ -241,6 +241,8 @@ async fn live_error_envelope_and_call_id_header() {
 
     let mut req = reqwest::Client::new()
         .post(format!("{}/chat/completions", base.trim_end_matches('/')))
+        // A proxy that accepts the connection and never answers must not hang the suite.
+        .timeout(std::time::Duration::from_secs(30))
         .json(&serde_json::json!({
             "model": "mock-ctxwindow",
             "stream": true,

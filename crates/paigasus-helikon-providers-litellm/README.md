@@ -148,6 +148,10 @@ Only `live_streaming_turn_ends_with_finish_after_usage` works against an
 arbitrary proxy; set `LITELLM_TEST_MODEL` to one of its model names and run
 that test by name. The other tests need the deployments of the fixture config.
 
+```bash
+cargo test -p paigasus-helikon-providers-litellm --test live live_streaming_turn_ends_with_finish_after_usage -- --ignored
+```
+
 The mock deployments cannot cover streaming tool-call `index`, reasoning
 fields or mid-stream error frames.
 
