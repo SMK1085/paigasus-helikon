@@ -247,13 +247,9 @@
 //! Two errors can end the run before the limit. A result that the client cannot read ends it at once.
 //! A server that does not know the workflow ends it after 30 s of such answers.
 //!
-//! With the [`claim_check`], a transient blob store error while the client reads the result does not
-//! end the run at once. The runner tries again, and gives up with `RunOutcomeUnknown` (limit
-//! reached) when the store has failed for the outage limit. A limit of zero turns this off. For a
-//! live events query, a transient store error on the client side makes the runner poll again. If
-//! the worker cannot store the query page, the query fails on the worker. The runner counts that as
-//! a failed handler, and after 3 such failures in sequence the live events stop. The events then
-//! arrive at the end of the run.
+//! With the [`claim_check`], the runner also tries again after a transient blob store error of the
+//! client, up to the limit of one outage. See
+//! [the store failure cases](claim_check#limits-and-behavior).
 //!
 //! **An outer timeout can lose data.** If it drops the future of `run`, or of a buffered
 //! `run_streamed`, you lose the workflow id, the run id and the session write. The workflow can still
@@ -608,9 +604,8 @@
 //! not decrease. The claim check is opt-in. See the [`claim_check`] module for the setup, the
 //! rollout and rollback steps, the blob lifetime rule and the limits.
 //!
-//! A replay of a workflow runs the codec again for the whole history, with one store call for each
-//! offloaded payload, inside one workflow task. Use a fast store, and keep runs short enough to
-//! replay within the workflow task timeout (10 s by default).
+//! A replay of a workflow runs the codec again for the whole history, inside one workflow task. See
+//! [the limits of the claim check](claim_check#limits-and-behavior) for the cost and the remedies.
 //!
 //! Conversation compaction is follow-up work (SMA-1166).
 //!

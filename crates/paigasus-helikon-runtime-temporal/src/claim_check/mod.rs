@@ -60,9 +60,8 @@
 //! `verify_store` proves that this process can write to and read from its own
 //! configured store. It does not prove that two processes use the same store.
 //!
-//! On unix, [`FsBlobStore`] creates files with the mode `0600` and directories
-//! with the mode `0700`. Each client and each worker must thus run as the same
-//! user.
+//! On unix, each client and each worker that uses an [`FsBlobStore`] must run as
+//! the same user, because of the file modes that the store sets.
 //!
 //! This table shows what occurs when a process without the codec gets a
 //! reference.
@@ -105,10 +104,8 @@
 //! A deleted blob makes its run impossible to replay and its result impossible
 //! to read.
 //!
-//! With [`FsBlobStore`], a `put` that is cut off (a timeout of the codec, or a
-//! crash) can leave a file with the name `.tmp-<uuid>` in a 2-character
-//! directory. The file is harmless. Your lifetime rule must also remove these
-//! files by their age.
+//! With [`FsBlobStore`], your lifetime rule must also remove the `.tmp-<uuid>`
+//! files that a `put` that is cut off can leave.
 //!
 //! # Limits and behavior
 //!
@@ -183,7 +180,7 @@
 //! - A failure while a client starts a run makes the start return an error.
 //! - While a client cannot read the run result because of a transient store
 //!   error, the runner tries again. It gives up with `RunOutcomeUnknown` when
-//!   the store has failed for the outage limit (see
+//!   the store has failed for the outage limit (reason: limit reached; see
 //!   [Server Outages](crate#server-outages)). A limit of zero turns the retry
 //!   off. A transient store error of the client on a live events query makes the
 //!   runner poll again. If the worker cannot store the query page, the query
