@@ -1,0 +1,46 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "c19b9764f6e7",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-460-runtime-temporal-payload-claim-check",
+  "checkpoints_count": 4,
+  "files_touched": null,
+  "sessions": [
+    {
+      "metadata": "/c1/9b9764f6e7/0/metadata.json",
+      "transcript": "/c1/9b9764f6e7/0/full.jsonl",
+      "compact_transcript": "/c1/9b9764f6e7/0/transcript.jsonl",
+      "content_hash": "/c1/9b9764f6e7/0/content_hash.txt",
+      "prompt": "/c1/9b9764f6e7/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 17461,
+    "cache_read_tokens": 2010995,
+    "output_tokens": 6937,
+    "api_call_count": 9,
+    "subagent_tokens": {
+      "input_tokens": 54,
+      "cache_creation_tokens": 243897,
+      "cache_read_tokens": 2219523,
+      "output_tokens": 26226,
+      "api_call_count": 26
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 57,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 2,
+      "credentialed_uri": 0,
+      "entropy": 55,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
