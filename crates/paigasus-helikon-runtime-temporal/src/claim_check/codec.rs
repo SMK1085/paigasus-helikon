@@ -568,21 +568,23 @@ mod tests {
         assert_eq!(puts(&store), 0);
     }
 
-    #[tokio::test]
-    async fn a_changed_blob_is_an_integrity_error() {
+    #[tokio::test(start_paused = true)]
+    async fn a_changed_blob_is_an_integrity_error_after_one_attempt() {
         let store = Arc::new(ScriptedStore::default());
         let codec = codec(&store);
         let encoded = encode(&codec, vec![big()]).await.unwrap();
         store.corrupt.store(true, Ordering::SeqCst);
+        let start = Instant::now();
 
         let error = decode_error(&codec, encoded[0].clone()).await;
         assert!(!error.is_transient());
         assert!(error.to_string().contains("does not match its key"));
         assert_eq!(gets(&store), 1);
+        assert_eq!(start.elapsed(), Duration::ZERO);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_missing_blob_gives_the_lifetime_message() {
+    async fn a_missing_blob_gives_the_lifetime_message_after_three_attempts() {
         let store = Arc::new(ScriptedStore::default());
         let codec = codec(&store);
         let encoded = encode(&codec, vec![big()]).await.unwrap();
@@ -593,6 +595,8 @@ mod tests {
         assert!(error
             .to_string()
             .contains("store lifetime shorter than the Temporal retention"));
+        assert!(error.to_string().contains("the blob is not in the store"));
+        assert_eq!(gets(&store), 3);
     }
 
     #[tokio::test]
@@ -870,22 +874,6 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_store_failure_is_transient() {
-        let store = Arc::new(ScriptedStore::default());
-        let codec = codec(&store);
-        store.fail_first.store(99, Ordering::SeqCst);
-
-        let error = encode(&codec, vec![big()]).await.unwrap_err();
-        let error = claim_error(&error);
-        assert!(error.is_transient());
-        assert!(error.to_string().starts_with("claim check put failed"));
-
-        let error = decode_error(&codec, reference_to(&BlobKey::of(b"abc"))).await;
-        assert!(error.is_transient());
-        assert!(error.to_string().starts_with("claim check get failed"));
-    }
-
     fn transient_error(error: &PayloadConversionError) -> String {
         let error = claim_error(error);
         assert!(error.is_transient(), "{error}");
@@ -909,37 +897,14 @@ mod tests {
         let codec = codec(&store);
         store.fail_first.store(99, Ordering::SeqCst);
 
-        transient_error(&encode(&codec, vec![big()]).await.unwrap_err());
+        let message = transient_error(&encode(&codec, vec![big()]).await.unwrap_err());
+        assert!(message.starts_with("claim check put failed"), "{message}");
         assert_eq!(puts(&store), 3);
 
         let reference = reference_to(&BlobKey::of(b"abc"));
-        transient_error(&decode(&codec, vec![reference]).await.unwrap_err());
+        let message = transient_error(&decode(&codec, vec![reference]).await.unwrap_err());
+        assert!(message.starts_with("claim check get failed"), "{message}");
         assert_eq!(gets(&store), 3);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_missing_blob_gets_three_attempts() {
-        let store = Arc::new(ScriptedStore::default());
-        store.lose.store(true, Ordering::SeqCst);
-
-        let reference = reference_to(&BlobKey::of(b"abc"));
-        let error = decode_error(&codec(&store), reference).await;
-        assert!(error.to_string().contains("the blob is not in the store"));
-        assert!(!error.is_transient());
-        assert_eq!(gets(&store), 3);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_integrity_error_gets_one_attempt() {
-        let store = Arc::new(ScriptedStore::default());
-        let codec = codec(&store);
-        let encoded = encode(&codec, vec![big()]).await.unwrap();
-        store.corrupt.store(true, Ordering::SeqCst);
-        let start = Instant::now();
-
-        decode_error(&codec, encoded[0].clone()).await;
-        assert_eq!(gets(&store), 1);
-        assert_eq!(start.elapsed(), Duration::ZERO);
     }
 
     #[tokio::test(start_paused = true)]

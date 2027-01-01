@@ -3,60 +3,41 @@
 //! The text of this error can go into the Temporal history. It thus holds no
 //! payload bytes and no text of a store error.
 
-use std::fmt;
-
 use super::BlobKey;
 
 /// What the codec did when the error happened.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Operation {
+    #[error("put")]
     Put,
+    #[error("get")]
     Get,
+    #[error("verify")]
     Verify,
+    #[error("parse")]
     Parse,
 }
 
-impl fmt::Display for Operation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Put => "put",
-            Self::Get => "get",
-            Self::Verify => "verify",
-            Self::Parse => "parse",
-        })
-    }
-}
-
 /// Why the operation failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Cause {
+    #[error("the blob store returned an error")]
     Store,
+    #[error("the blob store did not answer in time")]
     Timeout,
+    #[error(
+        "the blob is not in the store; the usual cause is a store lifetime shorter \
+         than the Temporal retention, or a process that uses a different store"
+    )]
     Missing,
+    #[error("the content of the blob does not match its key")]
     Integrity,
+    #[error("the reference is not valid")]
     BadReference,
+    #[error("the reference has the unknown version {0}")]
     UnknownVersion(u64),
+    #[error("the blob is not a payload")]
     BadBlob,
-}
-
-impl fmt::Display for Cause {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = match self {
-            Self::Store => "the blob store returned an error",
-            Self::Timeout => "the blob store did not answer in time",
-            Self::Missing => {
-                "the blob is not in the store; the usual cause is a store lifetime shorter \
-                 than the Temporal retention, or a process that uses a different store"
-            }
-            Self::Integrity => "the content of the blob does not match its key",
-            Self::BadReference => "the reference is not valid",
-            Self::UnknownVersion(version) => {
-                return write!(f, "the reference has the unknown version {version}");
-            }
-            Self::BadBlob => "the blob is not a payload",
-        };
-        f.write_str(text)
-    }
 }
 
 /// The error inside the `PayloadConversionError::EncodingError` that the
@@ -64,7 +45,11 @@ impl fmt::Display for Cause {
 ///
 /// The message holds the operation, the key if one is known, and a fixed text.
 /// It has no source error.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "claim check {operation} failed{}: {cause}",
+    .key.as_ref().map(|key| format!(" for blob {key}")).unwrap_or_default()
+)]
 pub struct ClaimCheckError {
     operation: Operation,
     key: Option<BlobKey>,
@@ -90,18 +75,6 @@ impl ClaimCheckError {
     }
 }
 
-impl fmt::Display for ClaimCheckError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "claim check {} failed", self.operation)?;
-        if let Some(key) = &self.key {
-            write!(f, " for blob {key}")?;
-        }
-        write!(f, ": {}", self.cause)
-    }
-}
-
-impl std::error::Error for ClaimCheckError {}
-
 /// `true` if `err`, or one of its sources, is a [`ClaimCheckError`] that
 /// [is transient](ClaimCheckError::is_transient).
 pub(crate) fn has_transient_store_error(err: &(dyn std::error::Error + 'static)) -> bool {
@@ -117,6 +90,49 @@ mod tests {
     use temporalio_common::data_converters::PayloadConversionError;
 
     use super::*;
+
+    #[test]
+    fn the_texts_are_exact() {
+        let key = BlobKey::of(b"abc");
+        let hex = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        for (cause, text) in [
+            (Cause::Store, "the blob store returned an error"),
+            (Cause::Timeout, "the blob store did not answer in time"),
+            (
+                Cause::Missing,
+                "the blob is not in the store; the usual cause is a store lifetime shorter than \
+                 the Temporal retention, or a process that uses a different store",
+            ),
+            (
+                Cause::Integrity,
+                "the content of the blob does not match its key",
+            ),
+            (Cause::BadReference, "the reference is not valid"),
+            (
+                Cause::UnknownVersion(7),
+                "the reference has the unknown version 7",
+            ),
+            (Cause::BadBlob, "the blob is not a payload"),
+        ] {
+            let with_key = ClaimCheckError::new(Operation::Get, Some(key.clone()), cause);
+            assert_eq!(
+                with_key.to_string(),
+                format!("claim check get failed for blob {hex}: {text}")
+            );
+            let without_key = ClaimCheckError::new(Operation::Parse, None, cause);
+            assert_eq!(
+                without_key.to_string(),
+                format!("claim check parse failed: {text}")
+            );
+        }
+        for (operation, name) in [(Operation::Put, "put"), (Operation::Verify, "verify")] {
+            let error = ClaimCheckError::new(operation, None, Cause::Store);
+            assert_eq!(
+                error.to_string(),
+                format!("claim check {name} failed: the blob store returned an error")
+            );
+        }
+    }
 
     #[test]
     fn the_source_chain_is_searched() {
