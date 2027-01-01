@@ -23,7 +23,6 @@ impl BlobKey {
     }
 
     /// The key of `bytes`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the codec is the caller"))]
     pub(crate) fn of(bytes: &[u8]) -> Self {
         let mut hex = String::with_capacity(KEY_LEN);
         for byte in Sha256::digest(bytes) {
