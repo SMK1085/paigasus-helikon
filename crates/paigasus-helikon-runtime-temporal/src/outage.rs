@@ -49,6 +49,8 @@ pub(crate) enum WaitFailure {
     NotFound(String),
     /// A later try can succeed.
     Transient(String),
+    /// The blob store of the claim check failed. A later try can succeed.
+    Store(String),
 }
 
 impl WaitFailure {
@@ -57,7 +59,8 @@ impl WaitFailure {
             Self::Ended(error)
             | Self::Unreadable(error)
             | Self::NotFound(error)
-            | Self::Transient(error) => error,
+            | Self::Transient(error)
+            | Self::Store(error) => error,
         }
     }
 }
@@ -72,7 +75,7 @@ pub(crate) fn classify_result(err: &WorkflowGetResultError) -> WaitFailure {
         WorkflowGetResultError::Rpc(status) => classify_code(status.code(), err.to_string()),
         // The claim-check codec of the client could not reach its blob store.
         WorkflowGetResultError::PayloadConversion(_) if has_transient_store_error(err) => {
-            WaitFailure::Transient(err.to_string())
+            WaitFailure::Store(err.to_string())
         }
         // `WorkflowGetResultError` is `#[non_exhaustive]`.
         _ => WaitFailure::Unreadable(err.to_string()),
@@ -197,6 +200,10 @@ impl Outage {
 /// because the server can still refuse each wait. A wait of [`RECOVERED_AFTER`]
 /// or more closes it.
 ///
+/// A failing blob store has its own clock, because a wait that fails slowly
+/// closes each outage. The clock starts at the first store failure and stops at
+/// a failure of another kind. It also ends the wait at the outage limit.
+///
 /// The error is a [`RunOutcomeUnknown`], or the text of an ended workflow.
 pub(crate) async fn wait_result<R: WorkflowRun + ?Sized>(
     run: &R,
@@ -212,6 +219,7 @@ pub(crate) async fn wait_result<R: WorkflowRun + ?Sized>(
 
     let mut outage: Option<Outage> = None;
     let mut outages = 0;
+    let mut store_failing_since: Option<Instant> = None;
     loop {
         let wait_started = Instant::now();
         let failure = match run.result(false).await {
@@ -221,6 +229,14 @@ pub(crate) async fn wait_result<R: WorkflowRun + ?Sized>(
             }
             Err(failure) => failure,
         };
+        if matches!(failure, WaitFailure::Store(_)) {
+            let since = store_failing_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= policy.limit {
+                return Err(limit_reached(&ids, &failure));
+            }
+        } else {
+            store_failing_since = None;
+        }
         if wait_started.elapsed() >= RECOVERED_AFTER {
             outage = None;
         }
@@ -258,7 +274,7 @@ async fn recover<R: WorkflowRun + ?Sized>(
             WaitFailure::NotFound(_) => {
                 outage.not_found_since.get_or_insert_with(Instant::now);
             }
-            WaitFailure::Transient(_) => outage.not_found_since = None,
+            WaitFailure::Transient(_) | WaitFailure::Store(_) => outage.not_found_since = None,
         }
         outage.note_failure(ids, failure.error());
         if outage
@@ -302,7 +318,9 @@ fn final_error(ids: &RunIds, failure: WaitFailure) -> RunError {
         WaitFailure::Ended(error) => return RunError::Other(anyhow::anyhow!(error)),
         WaitFailure::Unreadable(error) => (OutcomeUnknownReason::Unreadable, error),
         WaitFailure::NotFound(error) => (OutcomeUnknownReason::NotFound, error),
-        WaitFailure::Transient(error) => (OutcomeUnknownReason::LimitReached, error),
+        WaitFailure::Transient(error) | WaitFailure::Store(error) => {
+            (OutcomeUnknownReason::LimitReached, error)
+        }
     };
     unknown(ids, reason, error)
 }
@@ -369,6 +387,11 @@ mod tests {
 
     fn unreadable() -> Step {
         let failure = WaitFailure::Unreadable("bad payload".to_owned());
+        (Duration::ZERO, Err(failure))
+    }
+
+    fn store() -> Step {
+        let failure = WaitFailure::Store("claim check get failed".to_owned());
         (Duration::ZERO, Err(failure))
     }
 
@@ -585,6 +608,32 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn slow_store_failures_reach_the_limit() {
+        // Each wait is long enough to close the outage.
+        let run = Script::new([], after(12.0, store()));
+        let limit = Duration::from_secs(60);
+        let result = tokio::time::timeout(Duration::from_secs(600), run.wait(limit))
+            .await
+            .expect("the limit ends the wait");
+        assert_eq!(reason(result), OutcomeUnknownReason::LimitReached);
+        assert!((60_000..90_000).contains(&run.elapsed()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_short_store_failure_recovers() {
+        let run = Script::new([store(), store()], ok());
+        run.wait(MINUTES_5).await.expect("the run is Ok");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_wait_before_a_store_failure_does_not_count() {
+        let run = Script::new([after(1000.0, store())], ok());
+        run.wait(Duration::from_secs(60))
+            .await
+            .expect("the run is Ok");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_limit_does_not_stop_a_wait() {
         let run = Script::new([transient()], after(100.0, ok()))
             .probes([transient(), transient()], after(1.0, ok()));
@@ -701,10 +750,7 @@ mod tests {
             PayloadConversionError::EncodingError(Box::new(error))
         };
 
-        assert!(matches!(
-            sort(wrap(Cause::Timeout)),
-            WaitFailure::Transient(_)
-        ));
+        assert!(matches!(sort(wrap(Cause::Timeout)), WaitFailure::Store(_)));
         assert!(matches!(
             sort(wrap(Cause::Missing)),
             WaitFailure::Unreadable(_)
