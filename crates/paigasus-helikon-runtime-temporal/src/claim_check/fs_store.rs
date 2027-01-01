@@ -107,9 +107,14 @@ fn other(error: io::Error) -> BlobStoreError {
 
 /// Create `dir`, but not its parent. A directory that exists is a success.
 async fn create_dir(dir: &Path) -> io::Result<()> {
-    let mut builder = tokio::fs::DirBuilder::new();
     #[cfg(unix)]
-    builder.mode(0o700);
+    let builder = {
+        let mut builder = tokio::fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder
+    };
+    #[cfg(not(unix))]
+    let builder = tokio::fs::DirBuilder::new();
     match builder.create(dir).await {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
         _ => Ok(()),

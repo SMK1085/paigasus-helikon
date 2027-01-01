@@ -89,7 +89,7 @@ pub trait BlobStore: Send + Sync + 'static {
 ///
 /// It does not work between two processes: each process has its own map. It
 /// also never removes a blob.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct MemoryBlobStore {
     blobs: Mutex<HashMap<BlobKey, Vec<u8>>>,
 }
@@ -98,6 +98,16 @@ impl MemoryBlobStore {
     /// An empty store.
     pub fn new() -> Self {
         Self::default()
+    }
+}
+
+/// Shows only the number of blobs, because a blob holds payload bytes.
+impl std::fmt::Debug for MemoryBlobStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let blobs = self.blobs.lock().unwrap_or_else(PoisonError::into_inner);
+        f.debug_struct("MemoryBlobStore")
+            .field("blobs", &blobs.len())
+            .finish()
     }
 }
 
@@ -162,5 +172,16 @@ mod tests {
         store.put(&key, b"abc").await.unwrap();
         store.put(&key, b"abc").await.unwrap();
         assert_eq!(store.get(&key).await.unwrap(), b"abc");
+    }
+
+    #[tokio::test]
+    async fn the_debug_output_holds_no_blob_bytes() {
+        let store = MemoryBlobStore::new();
+        let bytes = b"SECRET-MARKER";
+        store.put(&BlobKey::of(bytes), bytes).await.unwrap();
+        let text = format!("{store:?}");
+        assert!(!text.contains("SECRET-MARKER"), "{text}");
+        // The derived form shows the bytes as numbers, so compare the full text.
+        assert_eq!(text, "MemoryBlobStore { blobs: 1 }");
     }
 }

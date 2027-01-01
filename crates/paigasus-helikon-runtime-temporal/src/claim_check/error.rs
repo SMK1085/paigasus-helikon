@@ -80,11 +80,11 @@ impl ClaimCheckError {
         }
     }
 
-    /// `true` for a store failure that can go away: an error or a timeout of
-    /// a store call.
+    /// `true` for a store failure that can go away: an error of a store call, a
+    /// timeout of a store call, and a `NotFound` answer to a write.
     ///
-    /// `false` for a blob that is missing or changed, and for a reference that
-    /// the codec cannot read.
+    /// `false` for a blob that a read does not find after the 3 attempts, for an
+    /// integrity error, and for a reference that the codec cannot parse.
     pub fn is_transient(&self) -> bool {
         matches!(self.cause, Cause::Store | Cause::Timeout)
     }
