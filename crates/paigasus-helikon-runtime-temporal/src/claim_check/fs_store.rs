@@ -13,6 +13,10 @@ use super::{BlobKey, BlobStore, BlobStoreError};
 /// Each client and each worker must see the same directory, for example on a
 /// shared mount. The store never removes a blob. The path of a blob is
 /// `<root>/<first 2 characters of the key>/<key>`.
+///
+/// A `put` syncs the file, then renames it. On unix it then syncs the
+/// 2-character directory and then the root, so that the new entries stay after
+/// a crash.
 #[derive(Debug, Clone)]
 pub struct FsBlobStore {
     root: PathBuf,
@@ -67,7 +71,12 @@ impl BlobStore for FsBlobStore {
         }
 
         #[cfg(unix)]
-        sync_dir(&dir).await.map_err(other)?;
+        {
+            sync_dir(&dir).await.map_err(other)?;
+            // Also if `dir` was there: a concurrent `put` may have created it
+            // and not yet synced the root.
+            sync_dir(&self.root).await.map_err(other)?;
+        }
         Ok(())
     }
 
@@ -131,7 +140,7 @@ async fn remove_temp(path: &Path) {
     let _ = tokio::fs::remove_file(path).await;
 }
 
-/// Sync `dir`, so that a rename in it stays after a crash.
+/// Sync `dir`, so that a new entry in it stays after a crash.
 #[cfg(unix)]
 async fn sync_dir(dir: &Path) -> io::Result<()> {
     tokio::fs::File::open(dir).await?.sync_all().await
