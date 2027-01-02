@@ -29,7 +29,7 @@
 
   | Check, in this order | Category |
   | -- | -- |
-  | `is_builder()` | `the request could not be built; check that base_url starts with http:// or https://` |
+  | `is_builder()` | `the request could not be built; if base_url is set, check that it starts with http:// or https://` |
   | `is_timeout()` | `timeout` |
   | `is_connect()` | `connection error` |
   | none | nothing appended |
@@ -81,7 +81,7 @@
 
   In `src/error.rs` tests:
 
-  - `transport_error_has_no_url_and_names_a_builder_error` (`#[tokio::test]`): make a `reqwest::Error` with `reqwest::Client::new().post("user:SECRET@secret-host.example:4000/v1").send().await.unwrap_err()`; the helper's text has no `secret` (lowercase), no `for url`, and contains `check that base_url starts with http:// or https://`.
+  - `transport_error_has_no_url_and_names_a_builder_error` (`#[tokio::test]`): make a `reqwest::Error` with `reqwest::Client::new().post("user:SECRET@secret-host.example:4000/v1").send().await.unwrap_err()`; the helper's text has no `secret` (lowercase), no `for url`, and contains `check that it starts with http:// or https://`.
   - `transport_error_names_a_connection_error`: bind `std::net::TcpListener` on `127.0.0.1:0`, take the port, drop the listener, POST to `http://127.0.0.1:<port>/SECRET-path`; the text has no `secret`, no `for url`, no `127.0.0.1`, and contains `connection error`.
 
   In `src/model.rs` tests (or where the crate tests `invoke`; follow `transport_error_has_no_base_url_password` in `crates/paigasus-helikon-providers-openai/src/builder.rs` as the template):
@@ -156,7 +156,7 @@ Same shape as Task 1, with these differences:
 
   - `debug_of_builder_and_model_has_no_base_url_password`: use `VALID` from Task 1; replace the two `contains("localhost:4000/v1")` assertions with: no `secret` (lowercase) and contains `<redacted>`.
   - `invalid_base_url_error_has_no_password`: add `BAD` to the list; replace `contains("<redacted>@")` on the error with: no `secret` (lowercase), and `err.to_string()` starts with `invalid base URL: `. Add `"secret-host.example"`-free assertion by using hosts with the marker in the new entry only.
-  - `transport_error_has_no_base_url_password`: URL `user:SECRET@secret-host.example:4000/v1`; replace the last assertion with: no `secret` (lowercase) and contains `check that base_url starts with http:// or https://`.
+  - `transport_error_has_no_base_url_password`: URL `user:SECRET@secret-host.example:4000/v1`; replace the last assertion with: no `secret` (lowercase) and contains `check that it starts with http:// or https://`.
   - New `debug_of_model_shows_the_default_base_url`: `.base_url(async_openai::config::OPENAI_API_BASE)`; model `Debug` contains `https://api.openai.com/v1`. A second model with that constant plus `/` shows `<redacted>` and no `api.openai.com`.
   - New `debug_of_model_redacts_a_base_url_from_the_config`: build through the crate-internal `OpenAiModel::new` (read its signature in `src/model.rs`) with `OpenAIConfig::new().with_api_base(VALID)`; `Debug` has no `secret`, contains `<redacted>`.
   - Delete `redact_userinfo_keeps_a_url_without_userinfo` and `redact_userinfo_reads_a_scheme_only_at_the_start`.

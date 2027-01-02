@@ -156,10 +156,12 @@ pub(crate) fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Opti
 }
 
 /// Make a `Transport` error from a reqwest error. The text holds no URL.
+///
+/// The Gemini, LiteLLM and OpenAI crates each have a copy of this function. Keep the texts the same in all four.
 pub(crate) fn transport_error(e: reqwest::Error) -> ModelError {
     // Read the category first, because `without_url` consumes the error.
     let category = if e.is_builder() {
-        Some("the request could not be built; check that base_url starts with http:// or https://")
+        Some("the request could not be built; if base_url is set, check that it starts with http:// or https://")
     } else if e.is_timeout() {
         Some("timeout")
     } else if e.is_connect() {
@@ -549,7 +551,7 @@ mod tests {
         assert!(!out.to_lowercase().contains("secret"), "{out}");
         assert!(!out.contains("for url"), "{out}");
         assert!(
-            out.contains("check that base_url starts with http:// or https://"),
+            out.contains("check that it starts with http:// or https://"),
             "{out}"
         );
     }
@@ -568,5 +570,24 @@ mod tests {
         assert!(!out.contains("for url"), "{out}");
         assert!(!out.contains("127.0.0.1"), "{out}");
         assert!(out.contains("connection error"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn transport_error_names_a_timeout() {
+        crate::test_support::install_crypto_provider();
+        // The listener stays open and never accepts, so no response comes.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/SECRET-path", listener.local_addr().unwrap());
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(50))
+            .build()
+            .unwrap();
+        let e = client.post(url).send().await.unwrap_err();
+        let out = transport_error(e).to_string();
+        assert!(out.contains("timeout"), "{out}");
+        assert!(!out.contains("connection error"), "{out}");
+        assert!(!out.to_lowercase().contains("secret"), "{out}");
+        assert!(!out.contains("for url"), "{out}");
+        assert!(!out.contains("127.0.0.1"), "{out}");
     }
 }

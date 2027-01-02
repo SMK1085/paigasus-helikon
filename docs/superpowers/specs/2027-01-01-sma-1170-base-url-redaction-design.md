@@ -159,7 +159,7 @@ in `crates/paigasus-helikon-tools/src/web/backends/mod.rs`.
 
 | Check | Category text |
 | -- | -- |
-| `is_builder()` | `the request could not be built; check that base_url starts with http:// or https://` |
+| `is_builder()` | `the request could not be built; if base_url is set, check that it starts with http:// or https://` |
 | `is_timeout()` | `timeout` |
 | `is_connect()` | `connection error` |
 | none of these | no category text |

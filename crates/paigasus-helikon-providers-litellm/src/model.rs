@@ -152,7 +152,7 @@ impl Model for LiteLlmModel {
                 return;
             }
 
-            // A body error can hold the request URL. Remove it before the parser sees it.
+            // reqwest sets no URL on a body error today; strip it anyway, in case a later version does.
             let body = response.bytes_stream().map_err(reqwest::Error::without_url);
             let mut events = sse_events(body);
             let mut translator = ChatTranslator::new();

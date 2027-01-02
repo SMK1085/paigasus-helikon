@@ -138,7 +138,7 @@ impl Model for GeminiModel {
                 return;
             }
 
-            // A body error can hold the request URL. Remove it before the parser sees it.
+            // reqwest sets no URL on a body error today; strip it anyway, in case a later version does.
             let body = response.bytes_stream().map_err(reqwest::Error::without_url);
             let mut event_stream = sse_events(body);
             let mut translator = StreamTranslator::new(cfg.model_id.clone(), cfg.transport.api_name());
@@ -306,5 +306,9 @@ mod tests {
         assert!(matches!(err, ModelError::Transport(_)), "{err:?}");
         let out = format!("{err} {err:?}");
         assert!(!out.to_lowercase().contains("secret"), "{out}");
+        assert!(
+            out.contains("check that it starts with http:// or https://"),
+            "{out}"
+        );
     }
 }

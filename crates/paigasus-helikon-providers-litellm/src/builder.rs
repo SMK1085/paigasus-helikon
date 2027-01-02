@@ -767,8 +767,9 @@ mod tests {
             dbg.contains(r#"endpoint: "<redacted>""#),
             "the endpoint must show as redacted in Debug: {dbg}"
         );
+        let lower = dbg.to_lowercase();
         assert!(
-            !dbg.to_lowercase().contains("secret"),
+            !lower.contains("secret-host") && !lower.contains("secret-path"),
             "endpoint host or path leaked into Debug: {dbg}"
         );
         assert!(

@@ -486,11 +486,11 @@ mod tests {
     }
 
     #[test]
-    fn debug_of_builder_and_model_has_no_base_url_password() {
+    fn debug_of_builder_and_model_redacts_the_base_url() {
         let builder = OpenAiModel::chat("m").api_key("sk-test").base_url(VALID);
         let out = format!("{builder:?}");
         assert_no_url_part(&out);
-        assert!(out.contains("<redacted>"), "{out}");
+        assert!(out.contains(r#"base_url: Some("<redacted>")"#), "{out}");
         let model = builder.build().unwrap();
         let out = format!("{model:?}");
         assert_no_url_part(&out);
@@ -543,7 +543,7 @@ mod tests {
 
     /// A URL that fails to parse can still hold a secret.
     #[test]
-    fn invalid_base_url_error_has_no_password() {
+    fn invalid_base_url_error_has_no_part_of_the_url() {
         for url in [
             "http://SECRET-user:SECRET-pw@host:notaport/v1",
             "http://user:SECRET/pw@host/v1",
@@ -554,7 +554,7 @@ mod tests {
             let builder = OpenAiModel::chat("m").api_key("sk-test").base_url(url);
             let out = format!("{builder:?}");
             assert_no_url_part(&out);
-            assert!(out.contains("<redacted>"), "{out}");
+            assert!(out.contains(r#"base_url: Some("<redacted>")"#), "{out}");
             let err = builder.build().expect_err(url);
             assert_no_url_part(&format!("{err} {err:?}"));
             assert!(err.to_string().starts_with("invalid base URL: "), "{err}");
@@ -564,7 +564,7 @@ mod tests {
     /// reqwest puts the URL in its error text. A URL with no scheme parses (the
     /// user name is read as the scheme), so `build` accepts it.
     #[tokio::test]
-    async fn transport_error_has_no_base_url_password() {
+    async fn transport_error_from_invoke_has_no_base_url() {
         let model = OpenAiModel::chat("m")
             .api_key("sk-test")
             .base_url("user:SECRET@secret-host.example:4000/v1")
@@ -588,7 +588,7 @@ mod tests {
         let out = format!("{err} {err:?}");
         assert_no_url_part(&out);
         assert!(
-            out.contains("check that base_url starts with http:// or https://"),
+            out.contains("check that it starts with http:// or https://"),
             "{out}"
         );
     }
