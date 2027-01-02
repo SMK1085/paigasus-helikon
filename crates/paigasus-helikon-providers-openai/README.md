@@ -26,7 +26,7 @@ Pass `model` to `LlmAgent::builder::<()>().model(model)`. The provider lives ent
 Use `OpenAiModel::responses(id)` for the Responses API. Use `OpenAiModel::chat(id)` for Chat Completions.
 
 - GPT-6 models need the Responses API for tool calls. The exceptions are `gpt-6-luna` and `gpt-6-sol`: they accept tools on Chat Completions with the reasoning effort `none`. The `gpt-5.6` models also need the effort `none` for tools there. See [Reasoning effort](#reasoning-effort).
-- Use `chat(id)` with `base_url` for an OpenAI-compatible server. Such a server often serves only Chat Completions. `Debug` output and error text never show a base URL that you set.
+- Use `chat(id)` with `base_url` for an OpenAI-compatible server. Such a server often serves only Chat Completions. `Debug` output, build errors and transport errors do not show a base URL that you set. A message that the server sends is passed on unchanged.
 - `provider()` returns `"openai"`, and traces record it as `gen_ai.provider.name`. For another server, set `.provider_name("openai_compatible")` on the builder. The name is a part of the origin of stored reasoning and `phase`: it decides if they go back to the model. Keep it the same for a stored history.
 - The Responses API stores responses by default. To turn this off, call `store(false)` on the builder. See [Stored responses and reasoning](#stored-responses-and-reasoning).
 
