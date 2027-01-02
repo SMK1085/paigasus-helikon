@@ -45,7 +45,8 @@ pub enum BuildError {
     /// The auth credential supplied does not match the selected transport.
     #[error("auth credential does not match the selected transport")]
     AuthTransportMismatch,
-    /// The supplied `base_url` is not a valid URL.
+    /// The supplied `base_url` is not a valid URL. The text is the parse
+    /// failure and holds no part of the URL.
     #[error("base_url is not a valid URL: {0}")]
     InvalidBaseUrl(String),
     /// The model id is empty.
@@ -58,7 +59,7 @@ pub enum BuildError {
 }
 
 /// Builder-baked, immutable per-request config.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct Config {
     pub(crate) http: reqwest::Client,
     pub(crate) base_url: Option<String>,
@@ -66,6 +67,30 @@ pub(crate) struct Config {
     pub(crate) transport: Transport,
     pub(crate) auth: Auth,
     pub(crate) capabilities: ModelCapabilities,
+}
+
+// Hand-written so that no base URL of the caller reaches a `Debug` text. A base
+// URL can hold a secret in its userinfo, path or query.
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // No `..`, so that a new field does not compile until it is listed here.
+        let Self {
+            http,
+            base_url,
+            model_id,
+            transport,
+            auth,
+            capabilities,
+        } = self;
+        f.debug_struct("Config")
+            .field("http", http)
+            .field("base_url", &base_url.as_ref().map(|_| "<redacted>"))
+            .field("model_id", model_id)
+            .field("transport", transport)
+            .field("auth", auth)
+            .field("capabilities", capabilities)
+            .finish()
+    }
 }
 
 /// Fluent builder for [`crate::GeminiModel`].
@@ -80,9 +105,10 @@ pub struct GeminiModelBuilder {
     caps_override: Option<ModelCapabilities>,
 }
 
-// Hand-written so credential material (`api_key`, `bearer`, `token`) is never
-// rendered. The derived `Debug` would print the secrets verbatim; here we show
-// only their presence. Non-secret fields print normally.
+// Hand-written so credential material (`api_key`, `bearer`, `token`) and the
+// caller's base URL are never rendered. The derived `Debug` would print the
+// secrets verbatim; here we show only their presence. Non-secret fields print
+// normally.
 impl std::fmt::Debug for GeminiModelBuilder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let present = |o: bool| if o { "<set>" } else { "<unset>" };
@@ -99,7 +125,7 @@ impl std::fmt::Debug for GeminiModelBuilder {
                     "<none>"
                 },
             )
-            .field("base_url", &self.base_url)
+            .field("base_url", &self.base_url.as_ref().map(|_| "<redacted>"))
             .field(
                 "http",
                 &if self.http.is_some() {
@@ -171,9 +197,7 @@ impl GeminiModelBuilder {
             return Err(BuildError::EmptyModelId);
         }
         if let Some(u) = &self.base_url {
-            if reqwest::Url::parse(u).is_err() {
-                return Err(BuildError::InvalidBaseUrl(u.clone()));
-            }
+            reqwest::Url::parse(u).map_err(|e| BuildError::InvalidBaseUrl(e.to_string()))?;
         }
         let auth = match &self.transport {
             Transport::Developer => {
@@ -357,5 +381,56 @@ mod tests {
         assert!(!s.contains("ya29.secret"), "bearer leaked into Debug: {s}");
         assert!(s.contains("GeminiModelBuilder"));
         assert!(s.contains("gemini-3.8-flash"));
+    }
+
+    const VALID: &str =
+        "http://SECRET-user:SECRET-pw@secret-host.example:4000/SECRET-path?key=SECRET-q";
+    const BAD: &str =
+        "http://SECRET-user:SECRET-pw@secret-host.example:notaport/SECRET-path?key=SECRET-q";
+
+    fn with_base_url(url: &str) -> GeminiModelBuilder {
+        GeminiModel::developer("gemini-3.8-flash")
+            .api_key("k")
+            .base_url(url)
+    }
+
+    fn assert_no_url_part(text: &str) {
+        assert!(!text.to_lowercase().contains("secret"), "{text}");
+    }
+
+    #[test]
+    fn invalid_base_url_error_has_no_part_of_the_url() {
+        let err = with_base_url(BAD).build_config().unwrap_err();
+        assert!(matches!(err, BuildError::InvalidBaseUrl(_)), "{err:?}");
+        assert_no_url_part(&format!("{err} {err:?}"));
+        assert!(
+            err.to_string().starts_with("base_url is not a valid URL: "),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn debug_of_builder_redacts_the_base_url() {
+        let text = format!("{:?}", with_base_url(VALID));
+        assert_no_url_part(&text);
+        assert!(text.contains(r#"base_url: Some("<redacted>")"#), "{text}");
+    }
+
+    #[test]
+    fn debug_of_model_redacts_the_base_url() {
+        let model = with_base_url(VALID).build().unwrap();
+        let text = format!("{model:?}");
+        assert_no_url_part(&text);
+        assert!(text.contains(r#"base_url: Some("<redacted>")"#), "{text}");
+    }
+
+    #[test]
+    fn debug_of_model_without_base_url_shows_none() {
+        let model = GeminiModel::developer("gemini-3.8-flash")
+            .api_key("k")
+            .build()
+            .unwrap();
+        let text = format!("{model:?}");
+        assert!(text.contains("base_url: None"), "{text}");
     }
 }
