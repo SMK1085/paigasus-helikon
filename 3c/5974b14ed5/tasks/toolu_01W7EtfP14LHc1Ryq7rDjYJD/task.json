@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01W7EtfP14LHc1Ryq7rDjYJD",
+  "agent_id": "a614f775f41fdc88a",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix wave for review findings",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 98319,
+    "cache_read_tokens": 586656,
+    "output_tokens": 7658,
+    "api_call_count": 8
+  },
+  "started_at": "2027-01-02T08:37:36.635115077Z",
+  "completed_at": "2027-01-02T08:39:29.736734414Z"
+}
