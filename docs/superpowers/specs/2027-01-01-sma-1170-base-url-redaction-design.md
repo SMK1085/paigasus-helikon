@@ -2,7 +2,7 @@
 
 Date: 2027-01-01. Ticket: SMA-1170. Crates:
 `paigasus-helikon-providers-anthropic`, `paigasus-helikon-providers-gemini`,
-`paigasus-helikon-providers-openai`.
+`paigasus-helikon-providers-openai`, `paigasus-helikon-providers-litellm`.
 
 ## Intent
 
@@ -10,7 +10,7 @@ A user can put a credential in `base_url`: basic auth for a reverse proxy, a
 gateway token in the path, or a key in the query string. The three providers
 can print that credential in an error or in `Debug` output, and both go to
 logs. SMA-544 closed the `InvalidBaseUrl` and builder `Debug` parts of this
-leak in the LiteLLM provider. This change gives the other three providers a
+leak in the LiteLLM provider. This change gives all four providers one
 stricter rule: text that a provider makes never contains a caller-supplied
 base URL, or any part of one.
 
@@ -34,10 +34,6 @@ base URL, or any part of one.
   validation is a behaviour change and needs its own ticket.
 - No new public API, no new dependency, no hand-bumped version. The variant
   stays `InvalidBaseUrl(String)`, so release-plz makes a patch release.
-- No change to the LiteLLM provider. It still has two places that show part
-  of the URL: the send error in `src/model.rs` uses the reqwest text with
-  `for url (…)`, and `Config`'s `Debug` prints the endpoint with host and
-  path (a stated non-goal of SMA-544). A follow-up ticket covers both.
 - No protection for a credential in the default headers of a caller's own
   `reqwest::Client`. `reqwest::Client`'s `Debug` prints a header value unless
   the caller marked it sensitive. That is not the base URL.
@@ -80,6 +76,11 @@ environment variable (`async_openai::config::OpenAIConfig::new`), so its
 model `Debug` can hold a caller-supplied URL when the builder's `base_url`
 was never called.
 
+The LiteLLM provider has two places left after SMA-544. The send error in
+`src/model.rs` uses the reqwest text with `for url (…)`. `Config`'s `Debug`
+prints the endpoint through `redact_endpoint`, with the userinfo removed and
+the host and the path kept.
+
 ## Approaches
 
 1. **Fixed text, no part of the input (chosen).** `InvalidBaseUrl` carries a
@@ -98,7 +99,8 @@ was never called.
 3. **Keep OpenAI's userinfo redaction and extend it to the query.** Rejected
    for the same reason, and a token in the path still shows.
 
-Sven chose approach 1, and chose to include the OpenAI provider in this PR.
+Sven chose approach 1, and chose to include the OpenAI provider and the two
+remaining LiteLLM places in this PR.
 
 ## Design
 
@@ -138,6 +140,12 @@ says that the text holds no part of the URL.
     `async_openai::config::OPENAI_API_BASE` byte for byte; otherwise the
     `config` field shows `<redacted>` as its base. This also covers
     `OPENAI_BASE_URL`.
+  - LiteLLM has no default endpoint, so `Config`'s `Debug` always prints
+    `endpoint` as `<redacted>`. `redact_endpoint` has no caller after this
+    change. Delete it and its test. The test
+    `debug_output_redacts_endpoint_userinfo_and_extra_body_values` changes
+    its "a valid endpoint must stay readable" assertion to the new rule. The
+    builder's `Debug` and `InvalidBaseUrl` are already correct (SMA-544).
 - `redact_userinfo` and the text-based logic of `BaseUrl` in the OpenAI
   provider have no caller after this change. Delete them and their tests.
 
@@ -159,7 +167,7 @@ in `crates/paigasus-helikon-tools/src/web/backends/mod.rs`.
 The first row matters most: `base_url("localhost:4000")` passes `build()`
 (its scheme parses as `localhost`) and then fails on the first request as a
 builder error. The URL in the text showed the cause before; the category text
-shows it now. The exact wording is the builder's; the three crates use the
+shows it now. The exact wording is the builder's; the four crates use the
 same wording.
 
 Call sites:
@@ -168,8 +176,9 @@ Call sites:
 - Gemini: the send error in the stream (`src/model.rs`).
 - OpenAI: `transport_error` in `src/backend/transport.rs` becomes this helper
   and stops taking the URL.
+- LiteLLM: the send error in the stream (`src/model.rs`).
 
-Body read errors in Anthropic and Gemini hold no URL today (see "Current
+Body read errors in Anthropic, Gemini and LiteLLM hold no URL today (see "Current
 behaviour"). As defence in depth against a later reqwest change, strip the
 URL where the stream is created in `model.rs`:
 `response.bytes_stream().map_err(reqwest::Error::without_url)`. Do not edit
@@ -215,12 +224,14 @@ because two `ParseError` texts contain the word `host`.
    `for url`. No test for the body read strip in Anthropic and Gemini: the
    assertion would pass before the change and prove nothing.
 
+LiteLLM gets tests 3 (no default case), 5 and 6 only; SMA-544 added 1 and 2.
+
 Existing OpenAI tests that assert `<redacted>@host` or `localhost:4000/v1`
 in the output change to the new rule.
 
 ## Documentation
 
-- `CHANGELOG.md` of each of the three crates: an `### Upgrade notes` entry
+- `CHANGELOG.md` of Anthropic, Gemini and OpenAI: an `### Upgrade notes` entry
   under `## [Unreleased]`, in the wording style of the LiteLLM note. Each
   note states four points: `InvalidBaseUrl` now carries a reason and no part
   of the URL; the builder's `Debug` shows a base URL as `<redacted>`; the
@@ -230,12 +241,14 @@ in the output change to the new rule.
 - Anthropic: one sentence on the base URL next to the existing `Debug`
   sentence in `README.md` and in the `lib.rs` crate doc.
 - OpenAI: one sentence in `README.md` where it describes `base_url`.
+- LiteLLM: extend the existing `[Unreleased]` upgrade note with the model
+  `Debug` and `Transport` points. No README edit.
 - Gemini: no README edit; it has no `base_url` or `Debug` section.
 - mdBook: no edit. No page shows a base URL in an error or in `Debug`.
 
 ## Release
 
-No version is hand-bumped. The three crates get a patch bump from release-plz.
+No version is hand-bumped. The four crates get a patch bump from release-plz.
 The commits use `fix(providers-…)` per crate, or one `fix(providers)` commit.
 
 ## Left to the builder
