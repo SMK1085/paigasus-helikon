@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.18](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-gemini-v0.4.17...paigasus-helikon-providers-gemini-v0.4.18) - 2027-01-02
+
+### Fixed
+
+- *(providers)* SMA-1170 keep the base url out of provider errors and debug output ([#580](https://github.com/SMK1085/paigasus-helikon/pull/580))
+
 ### Upgrade notes
 
 - `BuildError::InvalidBaseUrl` now carries the parse failure and no part of the rejected URL. Before, it carried the URL as given. The `Debug` output of `GeminiModelBuilder` now shows a base URL as `<redacted>`. The `Debug` output of `GeminiModel` now shows any base URL as `<redacted>`. A `Transport` error from a failed request now holds no URL and names the kind of failure.

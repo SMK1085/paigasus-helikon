@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.19](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-anthropic-v0.5.18...paigasus-helikon-providers-anthropic-v0.5.19) - 2027-01-02
+
+### Fixed
+
+- *(providers)* SMA-1170 keep the base url out of provider errors and debug output ([#580](https://github.com/SMK1085/paigasus-helikon/pull/580))
+
 ### Upgrade notes
 
 - `BuildError::InvalidBaseUrl` now carries the parse failure and no part of the rejected URL. Before, it carried the URL as given. The `Debug` output of `AnthropicModelBuilder` now shows a base URL as `<redacted>`. The `Debug` output of `AnthropicModel` now shows a base URL other than the default as `<redacted>`. A `Transport` error from a failed request now holds no URL and names the kind of failure.

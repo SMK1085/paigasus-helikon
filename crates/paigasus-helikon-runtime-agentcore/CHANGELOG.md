@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-agentcore-v0.7.1...paigasus-helikon-runtime-agentcore-v0.7.2) - 2027-01-02
+
+### Other
+
+- *(docs)* SMA-1046 show the ag-ui server on the gateway page ([#574](https://github.com/SMK1085/paigasus-helikon/pull/574))
+
 ## [0.7.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-agentcore-v0.7.0...paigasus-helikon-runtime-agentcore-v0.7.1) - 2026-12-31
 
 ### Added

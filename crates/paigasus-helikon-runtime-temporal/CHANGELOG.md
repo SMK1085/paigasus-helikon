@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-runtime-temporal-v0.9.0...paigasus-helikon-runtime-temporal-v0.9.1) - 2027-01-02
+
+### Added
+
+- *(runtime-temporal)* SMA-460 add a claim-check payload codec ([#576](https://github.com/SMK1085/paigasus-helikon/pull/576))
+
 ### Upgrade notes
 
 - The new claim check (`claim_check::ClaimCheckCodec`) is opt-in. Without it, each byte on the wire is the same as before. You give it to the Temporal client of each client process and of each worker, through `DataConverter`.
