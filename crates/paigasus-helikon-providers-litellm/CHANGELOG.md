@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.18](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-litellm-v0.4.17...paigasus-helikon-providers-litellm-v0.4.18) - 2027-01-02
+
+### Fixed
+
+- *(providers)* SMA-1170 keep the base url out of provider errors and debug output ([#580](https://github.com/SMK1085/paigasus-helikon/pull/580))
+- *(providers)* SMA-544 keep the litellm base url out of build errors and debug output ([#578](https://github.com/SMK1085/paigasus-helikon/pull/578))
+
+### Other
+
+- *(workflows)* SMA-523 add a signal-only litellm-it job ([#579](https://github.com/SMK1085/paigasus-helikon/pull/579))
+
 ### Upgrade notes
 
 - `BuildError::InvalidBaseUrl` now carries a fixed reason and no part of the rejected URL. Before, it carried the URL with the user name and password removed where that was possible. The `Debug` output of `LiteLlmModelBuilder` now shows a base URL as `<redacted>`. The `Debug` output of `LiteLlmModel` now shows the endpoint as `<redacted>`. Before, it showed the endpoint without the user name and password. A `Transport` error from a failed request now holds no URL and names the kind of failure.
