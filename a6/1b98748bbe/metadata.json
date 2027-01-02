@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "a61b98748bbe",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1170-anthropic-and-gemini-providers-keep-the",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/specs/2027-01-01-sma-1170-base-url-redaction-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/a6/1b98748bbe/0/metadata.json",
+      "transcript": "/a6/1b98748bbe/0/full.jsonl",
+      "compact_transcript": "/a6/1b98748bbe/0/transcript.jsonl",
+      "content_hash": "/a6/1b98748bbe/0/content_hash.txt",
+      "prompt": "/a6/1b98748bbe/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 152880,
+    "cache_read_tokens": 180275,
+    "output_tokens": 1159,
+    "api_call_count": 2
+  },
+  "redaction": {
+    "replacements": 69,
+    "layers": {
+      "betterleaks": 57,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 6,
+      "credentialed_uri": 26,
+      "entropy": 13,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
