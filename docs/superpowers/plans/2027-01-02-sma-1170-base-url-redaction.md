@@ -82,7 +82,7 @@
   In `src/error.rs` tests:
 
   - `transport_error_has_no_url_and_names_a_builder_error` (`#[tokio::test]`): make a `reqwest::Error` with `reqwest::Client::new().post("user:SECRET@secret-host.example:4000/v1").send().await.unwrap_err()`; the helper's text has no `secret` (lowercase), no `for url`, and contains `check that it starts with http:// or https://`.
-  - `transport_error_names_a_connection_error`: bind `std::net::TcpListener` on `127.0.0.1:0`, take the port, drop the listener, POST to `http://127.0.0.1:<port>/SECRET-path`; the text has no `secret`, no `for url`, no `127.0.0.1`, and contains `connection error`.
+  - `transport_error_names_a_connection_error`: POST to `http://127.0.0.1:1/SECRET-path`, where nothing listens (a freed port can be reused by a parallel test's server); the text has no `secret`, no `for url`, no `127.0.0.1`, and contains `connection error`.
 
   In `src/model.rs` tests (or where the crate tests `invoke`; follow `transport_error_has_no_base_url_password` in `crates/paigasus-helikon-providers-openai/src/builder.rs` as the template):
 
@@ -196,7 +196,7 @@ Same shape as Task 1, with these differences:
   - `src/builder.rs` `debug_output_redacts_endpoint_userinfo_and_extra_body_values`: replace the "a valid endpoint must stay readable" assertion with: `Debug` contains `endpoint: "<redacted>"` and does not contain the endpoint's host or path. Put a `SECRET-path` segment in that test's base URL and assert no `secret` (lowercase).
   - Delete `redact_endpoint_fails_closed`.
   - `src/error.rs`: the two helper tests of Task 1 Step 5.
-  - `src/model.rs` tests: `transport_error_from_invoke_has_no_base_url` against `http://127.0.0.1:<dropped port>/SECRET-path` (LiteLLM rejects a non-http scheme at build, so use the refused-connection case); `Transport`, no `secret`, no `127.0.0.1`, contains `connection error`. Set `.api_key("k")` so the test reads no `LITELLM_*` variable.
+  - `src/model.rs` tests: `transport_error_from_invoke_has_no_base_url` against `http://127.0.0.1:1/SECRET-path` (LiteLLM rejects a non-http scheme at build, so use the refused-connection case); `Transport`, no `secret`, no `127.0.0.1`, contains `connection error`. Set `.api_key("k")` so the test reads no `LITELLM_*` variable.
 
 - [ ] **Step 2: Run** `cargo test -p paigasus-helikon-providers-litellm --lib` — fail.
 

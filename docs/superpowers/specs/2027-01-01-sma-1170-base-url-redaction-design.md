@@ -215,8 +215,9 @@ because two `ParseError` texts contain the word `host`.
    - A URL with no http scheme, `user:SECRET@secret-host.example:4000/v1`.
      Assert the error is `Transport`, holds no marker, and holds the
      category text of a builder error.
-   - An `http://127.0.0.1:<port>/SECRET-path` URL whose port was bound and
-     then dropped, so that the connection is refused. Assert the error is
+   - `http://127.0.0.1:1/SECRET-path`, where nothing listens, so that the
+     connection is refused. (Not a port that was bound and then dropped: a
+     parallel test's server can reuse a freed port.) Assert the error is
      `Transport` and holds no marker and no `for url`.
    The OpenAI provider has the first case already; its assertions change.
 6. **The helper.** A unit test builds a `reqwest::Error` that has a URL (for
@@ -244,7 +245,8 @@ in the output change to the new rule.
 - LiteLLM: extend the existing `[Unreleased]` upgrade note with the model
   `Debug` and `Transport` points. No README edit.
 - Gemini: no README edit; it has no `base_url` or `Debug` section.
-- mdBook: no edit. No page shows a base URL in an error or in `Debug`.
+- mdBook: the same sentence in the OpenAI `base_url` bullet of
+  `docs/book/src/concepts/model-providers.md`, which mirrors the README.
 
 ## Release
 
