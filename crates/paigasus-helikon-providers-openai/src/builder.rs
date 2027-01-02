@@ -30,36 +30,14 @@ impl fmt::Debug for AuthSource {
     }
 }
 
-/// The base URL as the caller gave it. `Debug` hides its userinfo.
+/// A base URL of the caller. `Debug` does not show it.
 #[derive(Clone)]
 struct BaseUrl(String);
 
 impl fmt::Debug for BaseUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&redact_userinfo(&self.0), f)
+        fmt::Debug::fmt("<redacted>", f)
     }
-}
-
-/// Replace the userinfo (user name and password) of `url` with `<redacted>`.
-///
-/// It works on the text, because a URL that fails to parse can also hold a
-/// password. It removes all text from the scheme to the last `@`. It can thus
-/// hide more than the userinfo, but not less. A scheme counts only when it is
-/// at the start of the text, because a password can also hold `://`.
-pub(crate) fn redact_userinfo(url: &str) -> String {
-    let Some(at) = url.rfind('@') else {
-        return url.to_owned();
-    };
-    let is_scheme = |s: &str| {
-        s.starts_with(|c: char| c.is_ascii_alphabetic())
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-    };
-    let start = url[..at]
-        .find("://")
-        .filter(|&i| is_scheme(&url[..i]))
-        .map_or(0, |i| i + 3);
-    format!("{}<redacted>{}", &url[..start], &url[at..])
 }
 
 /// The request field that carries the output token limit on Chat Completions.
@@ -151,8 +129,8 @@ pub enum BuildError {
     /// `OPENAI_API_KEY` was unset and no explicit auth was supplied.
     #[error("OPENAI_API_KEY not set in environment")]
     MissingApiKey,
-    /// `base_url` failed to parse as a URL. The text holds `<redacted>` in
-    /// place of a user name and password.
+    /// `base_url` failed to parse as a URL. The text is the parse failure and
+    /// holds no part of the URL.
     #[error("invalid base URL: {0}")]
     InvalidBaseUrl(String),
 }
@@ -293,9 +271,7 @@ impl OpenAiModelBuilder {
 
         let mut config = OpenAIConfig::new().with_api_key(api_key);
         if let Some(BaseUrl(url)) = &self.base_url {
-            if reqwest::Url::parse(url).is_err() {
-                return Err(BuildError::InvalidBaseUrl(redact_userinfo(url)));
-            }
+            reqwest::Url::parse(url).map_err(|e| BuildError::InvalidBaseUrl(e.to_string()))?;
             config = config.with_api_base(url);
         }
         if let Some(org) = &self.organization {
@@ -498,70 +474,100 @@ mod tests {
         }
     }
 
-    #[test]
-    fn debug_of_builder_and_model_has_no_base_url_password() {
-        let builder = OpenAiModel::chat("m")
-            .api_key("sk-test")
-            .base_url("http://SECRET-user:SECRET-pw@localhost:4000/v1");
-        let out = format!("{builder:?}");
-        assert!(!out.contains("SECRET"), "{out}");
-        assert!(out.contains("localhost:4000/v1"), "{out}");
-        let model = builder.build().unwrap();
-        let out = format!("{model:?}");
-        assert!(!out.contains("SECRET"), "{out}");
-        assert!(out.contains("localhost:4000/v1"), "{out}");
+    const VALID: &str =
+        "http://SECRET-user:SECRET-pw@secret-host.example:4000/SECRET-path?key=SECRET-q";
+    const BAD: &str =
+        "http://SECRET-user:SECRET-pw@secret-host.example:notaport/SECRET-path?key=SECRET-q";
+
+    fn assert_no_url_part(text: &str) {
+        // `OpenAIConfig` writes the key as `SecretBox`. That is no part of a URL.
+        let rest = text.replace("SecretBox", "").to_lowercase();
+        assert!(!rest.contains("secret"), "{text}");
     }
 
-    /// A URL that fails to parse can still hold a password.
     #[test]
-    fn invalid_base_url_error_has_no_password() {
+    fn debug_of_builder_and_model_redacts_the_base_url() {
+        let builder = OpenAiModel::chat("m").api_key("sk-test").base_url(VALID);
+        let out = format!("{builder:?}");
+        assert_no_url_part(&out);
+        assert!(out.contains(r#"base_url: Some("<redacted>")"#), "{out}");
+        let model = builder.build().unwrap();
+        let out = format!("{model:?}");
+        assert_no_url_part(&out);
+        assert!(out.contains("<redacted>"), "{out}");
+    }
+
+    #[test]
+    fn debug_of_model_shows_the_default_base_url() {
+        let default = async_openai::config::OPENAI_API_BASE;
+        let model = OpenAiModel::chat("m")
+            .api_key("sk-test")
+            .base_url(default)
+            .build()
+            .unwrap();
+        let out = format!("{model:?}");
+        assert!(out.contains("https://api.openai.com/v1"), "{out}");
+
+        // Not a byte-for-byte match, so it is a caller value.
+        let model = OpenAiModel::chat("m")
+            .api_key("sk-test")
+            .base_url(format!("{default}/"))
+            .build()
+            .unwrap();
+        let out = format!("{model:?}");
+        assert!(out.contains("<redacted>"), "{out}");
+        assert!(!out.contains("api.openai.com"), "{out}");
+    }
+
+    /// `OpenAIConfig::new` reads `OPENAI_BASE_URL`, so the config can hold a
+    /// caller URL when `base_url` is never called.
+    #[test]
+    fn debug_of_model_redacts_a_base_url_from_the_config() {
+        let model = OpenAiModel::new(
+            "m".to_owned(),
+            Backend::Chat,
+            default_http_client(),
+            OpenAIConfig::new()
+                .with_api_key("sk-test")
+                .with_api_base(VALID),
+            ModelCapabilities::empty(),
+            OutputLimitField::default(),
+            "openai".to_owned(),
+            None,
+            None,
+        );
+        let out = format!("{model:?}");
+        assert_no_url_part(&out);
+        assert!(out.contains("<redacted>"), "{out}");
+    }
+
+    /// A URL that fails to parse can still hold a secret.
+    #[test]
+    fn invalid_base_url_error_has_no_part_of_the_url() {
         for url in [
             "http://SECRET-user:SECRET-pw@host:notaport/v1",
             "http://user:SECRET/pw@host/v1",
             "http://user:SECRET@pw@[bad/v1",
             "//user:SECRET-pw@host",
+            BAD,
         ] {
             let builder = OpenAiModel::chat("m").api_key("sk-test").base_url(url);
             let out = format!("{builder:?}");
-            assert!(!out.contains("SECRET"), "{out}");
+            assert_no_url_part(&out);
+            assert!(out.contains(r#"base_url: Some("<redacted>")"#), "{out}");
             let err = builder.build().expect_err(url);
-            let out = format!("{err} {err:?}");
-            assert!(!out.contains("SECRET"), "{out}");
-            assert!(out.contains("<redacted>@"), "{out}");
+            assert_no_url_part(&format!("{err} {err:?}"));
+            assert!(err.to_string().starts_with("invalid base URL: "), "{err}");
         }
     }
 
-    #[test]
-    fn redact_userinfo_keeps_a_url_without_userinfo() {
-        for url in ["http://localhost:4000/v1", "not a url"] {
-            assert_eq!(redact_userinfo(url), url);
-        }
-        assert_eq!(
-            redact_userinfo("http://u@host/v1"),
-            "http://<redacted>@host/v1"
-        );
-    }
-
-    /// A password can hold `://`. Without a scheme, that is not a scheme end.
-    #[test]
-    fn redact_userinfo_reads_a_scheme_only_at_the_start() {
-        for url in ["user:SECRET://pw@host", "//user:SECRET://pw@host"] {
-            assert_eq!(redact_userinfo(url), "<redacted>@host", "{url}");
-        }
-        assert_eq!(
-            redact_userinfo("git+ssh://u:SECRET@host"),
-            "git+ssh://<redacted>@host"
-        );
-    }
-
-    /// reqwest puts the URL in its error text. It removes the userinfo only
-    /// from a URL with an authority. A URL with no scheme parses (the user
-    /// name is read as the scheme), so `build` accepts it.
+    /// reqwest puts the URL in its error text. A URL with no scheme parses (the
+    /// user name is read as the scheme), so `build` accepts it.
     #[tokio::test]
-    async fn transport_error_has_no_base_url_password() {
+    async fn transport_error_from_invoke_has_no_base_url() {
         let model = OpenAiModel::chat("m")
             .api_key("sk-test")
-            .base_url("user:SECRET@host:4000/v1")
+            .base_url("user:SECRET@secret-host.example:4000/v1")
             .build()
             .unwrap();
         let request = paigasus_helikon_core::ModelRequest::default();
@@ -580,8 +586,11 @@ mod tests {
             "{err:?}"
         );
         let out = format!("{err} {err:?}");
-        assert!(!out.contains("SECRET"), "{out}");
-        assert!(out.contains("<redacted>@host:4000/v1"), "{out}");
+        assert_no_url_part(&out);
+        assert!(
+            out.contains("check that it starts with http:// or https://"),
+            "{out}"
+        );
     }
 
     #[test]

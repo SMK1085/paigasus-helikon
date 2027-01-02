@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
-- `BuildError::InvalidBaseUrl` now carries a fixed reason and no part of the rejected URL. Before, it carried the URL with the user name and password removed where that was possible. The `Debug` output of `LiteLlmModelBuilder` now shows a base URL as `<redacted>`.
+- `BuildError::InvalidBaseUrl` now carries a fixed reason and no part of the rejected URL. Before, it carried the URL with the user name and password removed where that was possible. The `Debug` output of `LiteLlmModelBuilder` now shows a base URL as `<redacted>`. The `Debug` output of `LiteLlmModel` now shows the endpoint as `<redacted>`. Before, it showed the endpoint without the user name and password. A `Transport` error from a failed request now holds no URL and names the kind of failure.
 
 ## [0.4.17](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-litellm-v0.4.16...paigasus-helikon-providers-litellm-v0.4.17) - 2026-12-31
 

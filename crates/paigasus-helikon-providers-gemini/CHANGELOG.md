@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- `BuildError::InvalidBaseUrl` now carries the parse failure and no part of the rejected URL. Before, it carried the URL as given. The `Debug` output of `GeminiModelBuilder` now shows a base URL as `<redacted>`. The `Debug` output of `GeminiModel` now shows any base URL as `<redacted>`. A `Transport` error from a failed request now holds no URL and names the kind of failure.
+
 ## [0.4.17](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-gemini-v0.4.16...paigasus-helikon-providers-gemini-v0.4.17) - 2026-12-31
 
 ### Other

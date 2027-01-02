@@ -4,14 +4,14 @@
 
 use std::fmt;
 
-use async_openai::config::{Config, OpenAIConfig};
+use async_openai::config::{Config, OpenAIConfig, OPENAI_API_BASE};
 use async_trait::async_trait;
 use futures_core::stream::BoxStream;
 use paigasus_helikon_core::{
     CancellationToken, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest,
 };
 
-use crate::builder::{redact_userinfo, OpenAiModelBuilder, OutputLimitField, ReasoningEffort};
+use crate::builder::{OpenAiModelBuilder, OutputLimitField, ReasoningEffort};
 use crate::capabilities::Backend;
 
 /// OpenAI provider — supports both Chat Completions and the Responses API.
@@ -29,11 +29,15 @@ pub struct OpenAiModel {
     pub(crate) reasoning_effort: Option<ReasoningEffort>,
 }
 
-/// Never writes the userinfo of the base URL. `OpenAIConfig` hides the key,
-/// but it writes the base URL as it is.
+/// Writes a base URL other than the default as `<redacted>`, because it can
+/// hold a secret. `OpenAIConfig` hides the key, but it writes the base URL as
+/// it is.
 impl fmt::Debug for OpenAiModel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let base = redact_userinfo(self.config.api_base());
+        let base = match self.config.api_base() {
+            OPENAI_API_BASE => OPENAI_API_BASE,
+            _ => "<redacted>",
+        };
         f.debug_struct("OpenAiModel")
             .field("model_id", &self.model_id)
             .field("provider_name", &self.provider_name)

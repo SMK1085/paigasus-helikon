@@ -6,7 +6,7 @@ use async_stream::stream;
 use async_trait::async_trait;
 use eventsource_stream::EventStreamError;
 use futures_core::stream::BoxStream;
-use futures_util::StreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use paigasus_helikon_core::{
     CancellationToken, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest,
 };
@@ -14,7 +14,7 @@ use paigasus_helikon_core::{
 use crate::auth::Auth;
 use crate::builder::{BuildError, Config, GeminiModelBuilder, Transport};
 use crate::cut_guard::cut_kind;
-use crate::error::{classify_http, classify_in_stream, parse_retry_after_ms};
+use crate::error::{classify_http, classify_in_stream, parse_retry_after_ms, transport_error};
 use crate::error_body::read_limited_body;
 use crate::sse::GeminiChunk;
 use crate::sse_body::sse_events;
@@ -118,7 +118,7 @@ impl Model for GeminiModel {
                 _ = cancel.cancelled() => return,
                 r = send_fut => match r {
                     Ok(r) => r,
-                    Err(e) => { yield Err(ModelError::Transport(e.to_string())); return; }
+                    Err(e) => { yield Err(transport_error(e)); return; }
                 },
             };
 
@@ -138,7 +138,9 @@ impl Model for GeminiModel {
                 return;
             }
 
-            let mut event_stream = sse_events(response.bytes_stream());
+            // reqwest sets no URL on a body error today; strip it anyway, in case a later version does.
+            let body = response.bytes_stream().map_err(reqwest::Error::without_url);
+            let mut event_stream = sse_events(body);
             let mut translator = StreamTranslator::new(cfg.model_id.clone(), cfg.transport.api_name());
             loop {
                 let next = tokio::select! {
@@ -266,7 +268,7 @@ impl GeminiModelBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paigasus_helikon_core::Model;
+    use paigasus_helikon_core::{ContentPart, Item, Model};
 
     #[test]
     fn getters() {
@@ -277,5 +279,36 @@ mod tests {
         assert_eq!(m.provider(), "gemini");
         assert_eq!(m.model(), "gemini-3.8-flash");
         assert!(m.capabilities().streaming);
+    }
+
+    /// reqwest puts the URL in its error text. A URL with no scheme parses (the
+    /// user name is read as the scheme), so `build` accepts it.
+    #[tokio::test]
+    async fn transport_error_from_invoke_has_no_base_url() {
+        let m = GeminiModel::developer("gemini-3.8-flash")
+            .api_key("k")
+            .base_url("user:SECRET@secret-host.example:4000")
+            .build()
+            .unwrap();
+        let mut request = ModelRequest::default();
+        request.messages = vec![Item::UserMessage {
+            content: vec![ContentPart::Text { text: "hi".into() }],
+        }];
+        let result = m.invoke(request, CancellationToken::new()).await;
+        let err = match result {
+            Ok(mut stream) => stream
+                .next()
+                .await
+                .expect("one item")
+                .expect_err("the URL has no http scheme"),
+            Err(e) => e,
+        };
+        assert!(matches!(err, ModelError::Transport(_)), "{err:?}");
+        let out = format!("{err} {err:?}");
+        assert!(!out.to_lowercase().contains("secret"), "{out}");
+        assert!(
+            out.contains("check that it starts with http:// or https://"),
+            "{out}"
+        );
     }
 }

@@ -21,7 +21,8 @@ pub enum BuildError {
     /// `ANTHROPIC_API_KEY` was unset and no explicit auth was supplied.
     #[error("ANTHROPIC_API_KEY not set in environment")]
     MissingApiKey,
-    /// `base_url` failed to parse as a URL.
+    /// `base_url` failed to parse as a URL. The text is the parse failure and
+    /// holds no part of the URL.
     #[error("invalid base URL: {0}")]
     InvalidBaseUrl(String),
     /// Explicit auth credential (api_key / bearer / `ANTHROPIC_API_KEY`)
@@ -93,7 +94,7 @@ impl fmt::Debug for AuthSource {
 }
 
 /// Resolved configuration handed off to [`crate::AnthropicModel`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct Config {
     pub(crate) model_id: String,
     pub(crate) base_url: String,
@@ -108,6 +109,49 @@ pub(crate) struct Config {
     pub(crate) max_output_default: u32,
     pub(crate) capabilities: ModelCapabilities,
     pub(crate) http: reqwest::Client,
+}
+
+// Hand-written so that no base URL of the caller reaches a `Debug` text. A base
+// URL can hold a secret in its userinfo, path or query.
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // No `..`, so that a new field does not compile until it is listed here.
+        let Self {
+            model_id,
+            base_url,
+            auth_header,
+            anthropic_version,
+            anthropic_beta,
+            cache_strategy,
+            native_tool_types,
+            extended_thinking,
+            effort,
+            top_k,
+            max_output_default,
+            capabilities,
+            http,
+        } = self;
+        let base_url = if base_url == DEFAULT_BASE_URL {
+            DEFAULT_BASE_URL
+        } else {
+            "<redacted>"
+        };
+        f.debug_struct("Config")
+            .field("model_id", model_id)
+            .field("base_url", &base_url)
+            .field("auth_header", auth_header)
+            .field("anthropic_version", anthropic_version)
+            .field("anthropic_beta", anthropic_beta)
+            .field("cache_strategy", cache_strategy)
+            .field("native_tool_types", native_tool_types)
+            .field("extended_thinking", extended_thinking)
+            .field("effort", effort)
+            .field("top_k", top_k)
+            .field("max_output_default", max_output_default)
+            .field("capabilities", capabilities)
+            .field("http", http)
+            .finish()
+    }
 }
 
 /// One of `x-api-key: <key>` or `authorization: Bearer <token>`. The value is
@@ -141,12 +185,22 @@ fn sensitive_value(text: &str) -> Result<HeaderValue, BuildError> {
     Ok(v)
 }
 
+/// A base URL of the caller. `Debug` does not show it.
+#[derive(Clone)]
+struct BaseUrl(String);
+
+impl fmt::Debug for BaseUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt("<redacted>", f)
+    }
+}
+
 /// Fluent builder for [`crate::AnthropicModel`].
 #[derive(Debug, Clone)]
 pub struct AnthropicModelBuilder {
     model_id: String,
     auth: AuthSource,
-    base_url: Option<String>,
+    base_url: Option<BaseUrl>,
     anthropic_version: Option<String>,
     beta_headers: Vec<String>,
     http_client: Option<reqwest::Client>,
@@ -190,7 +244,7 @@ impl AnthropicModelBuilder {
 
     /// Override the base URL. Default: `https://api.anthropic.com`.
     pub fn base_url(mut self, url: impl Into<String>) -> Self {
-        self.base_url = Some(url.into());
+        self.base_url = Some(BaseUrl(url.into()));
         self
     }
 
@@ -284,10 +338,10 @@ impl AnthropicModelBuilder {
             }
         };
 
-        let base_url = self.base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_owned());
-        if Url::parse(&base_url).is_err() {
-            return Err(BuildError::InvalidBaseUrl(base_url));
-        }
+        let base_url = self
+            .base_url
+            .map_or_else(|| DEFAULT_BASE_URL.to_owned(), |u| u.0);
+        Url::parse(&base_url).map_err(|e| BuildError::InvalidBaseUrl(e.to_string()))?;
 
         let entry: ModelEntry = capabilities::lookup(&self.model_id);
         let capabilities = self.capabilities_override.unwrap_or(entry.caps);
@@ -650,5 +704,71 @@ mod tests {
         let err = r.expect_err("expected an error");
         assert!(!format!("{err}").contains("sk-secret"));
         assert!(!format!("{err:?}").contains("sk-secret"));
+    }
+
+    const VALID: &str =
+        "http://SECRET-user:SECRET-pw@secret-host.example:4000/SECRET-path?key=SECRET-q";
+    const BAD: &str =
+        "http://SECRET-user:SECRET-pw@secret-host.example:notaport/SECRET-path?key=SECRET-q";
+
+    fn with_base_url(url: &str) -> AnthropicModelBuilder {
+        crate::test_support::install_crypto_provider();
+        AnthropicModelBuilder::new("claude-sonnet-4-6")
+            .api_key("sk-test")
+            .base_url(url)
+    }
+
+    fn assert_no_url_part(text: &str) {
+        assert!(!text.to_lowercase().contains("secret"), "{text}");
+    }
+
+    #[test]
+    fn invalid_base_url_error_has_no_part_of_the_url() {
+        let err = with_base_url(BAD).build_config().unwrap_err();
+        assert!(matches!(err, BuildError::InvalidBaseUrl(_)), "{err:?}");
+        assert_no_url_part(&format!("{err} {err:?}"));
+        assert!(err.to_string().starts_with("invalid base URL: "), "{err}");
+    }
+
+    #[test]
+    fn debug_of_builder_redacts_the_base_url() {
+        let text = format!("{:?}", with_base_url(VALID));
+        assert_no_url_part(&text);
+        assert!(text.contains(r#"base_url: Some("<redacted>")"#), "{text}");
+    }
+
+    #[test]
+    fn debug_of_config_redacts_a_custom_base_url() {
+        let cfg = with_base_url(VALID).build_config().unwrap();
+        let text = format!("{cfg:?}");
+        assert_no_url_part(&text);
+        assert!(text.contains(r#"base_url: "<redacted>""#), "{text}");
+
+        let model = with_base_url(VALID).build().unwrap();
+        let text = format!("{model:?}");
+        assert_no_url_part(&text);
+        assert!(text.contains(r#"base_url: "<redacted>""#), "{text}");
+    }
+
+    #[test]
+    fn debug_of_config_shows_the_default_base_url() {
+        crate::test_support::install_crypto_provider();
+        let cfg = AnthropicModelBuilder::new("claude-sonnet-4-6")
+            .api_key("sk-test")
+            .build_config()
+            .unwrap();
+        let text = format!("{cfg:?}");
+        assert!(
+            text.contains(r#"base_url: "https://api.anthropic.com""#),
+            "{text}"
+        );
+
+        // Not a byte-for-byte match, so it is a caller value.
+        let cfg = with_base_url("https://api.anthropic.com/")
+            .build_config()
+            .unwrap();
+        let text = format!("{cfg:?}");
+        assert!(text.contains(r#"base_url: "<redacted>""#), "{text}");
+        assert!(!text.contains("api.anthropic.com"), "{text}");
     }
 }
