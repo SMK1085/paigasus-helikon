@@ -14,7 +14,6 @@ use futures_util::StreamExt;
 use paigasus_helikon_core::ModelError;
 
 use crate::backend::cut_guard::cut_kind;
-use crate::builder::redact_userinfo;
 use crate::error::{classify_api_error, read_error_fields, ErrorOrigin};
 use crate::sse_body::sse_events;
 
@@ -64,7 +63,7 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
         .send()
         .await
         .map_err(|e| PostError {
-            error: transport_error(e, &url),
+            error: transport_error(e),
             status: None,
             code: None,
         })?;
@@ -112,7 +111,7 @@ pub(crate) async fn post_sse<B: serde::Serialize>(
                         EventStreamError::Transport(e) => SseError {
                             // Read the kind before `transport_error` takes `e`.
                             cut: Some(cut_kind(&e)),
-                            error: transport_error(e, &url),
+                            error: transport_error(e),
                         },
                         other => SseError {
                             error: ModelError::Transport(other.to_string()),
@@ -133,17 +132,24 @@ fn error_code(body: &[u8]) -> Option<String> {
     read_error_fields(value.get("error")?.as_object()?).code
 }
 
-/// Make a `Transport` error that names the URL without its userinfo.
-///
-/// reqwest puts the URL in its error text. It removes the userinfo only from a
-/// URL with an authority, so `user:password@host` (no scheme) keeps the
-/// password.
-fn transport_error(e: reqwest::Error, url: &str) -> ModelError {
-    ModelError::Transport(format!(
-        "{} for url ({})",
-        e.without_url(),
-        redact_userinfo(url)
-    ))
+/// Make a `Transport` error from a reqwest error. The text holds no URL.
+pub(crate) fn transport_error(e: reqwest::Error) -> ModelError {
+    // Read the category first, because `without_url` consumes the error.
+    let category = if e.is_builder() {
+        Some("the request could not be built; check that base_url starts with http:// or https://")
+    } else if e.is_timeout() {
+        Some("timeout")
+    } else if e.is_connect() {
+        Some("connection error")
+    } else {
+        None
+    };
+    let mut text = e.without_url().to_string();
+    if let Some(category) = category {
+        text.push_str(": ");
+        text.push_str(category);
+    }
+    ModelError::Transport(text)
 }
 
 /// The time limit for the read of an error body.
@@ -837,5 +843,39 @@ mod tests {
         for (t, f) in crate::test_tracing::captured_with_debug() {
             assert!(!t.contains(sentinel) && !f.contains(sentinel), "{t} {f}");
         }
+    }
+
+    #[tokio::test]
+    async fn transport_error_has_no_url_and_names_a_builder_error() {
+        // No scheme: the user name is read as the scheme.
+        let e = reqwest::Client::new()
+            .post("user:SECRET@secret-host.example:4000/v1")
+            .send()
+            .await
+            .unwrap_err();
+        let out = transport_error(e).to_string();
+        assert!(!out.to_lowercase().contains("secret"), "{out}");
+        assert!(!out.contains("for url"), "{out}");
+        assert!(
+            out.contains("check that base_url starts with http:// or https://"),
+            "{out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn transport_error_names_a_connection_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let e = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/SECRET-path"))
+            .send()
+            .await
+            .unwrap_err();
+        let out = transport_error(e).to_string();
+        assert!(!out.to_lowercase().contains("secret"), "{out}");
+        assert!(!out.contains("for url"), "{out}");
+        assert!(!out.contains("127.0.0.1"), "{out}");
+        assert!(out.contains("connection error"), "{out}");
     }
 }

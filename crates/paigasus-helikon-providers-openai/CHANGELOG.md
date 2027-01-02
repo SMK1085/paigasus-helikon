@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- `BuildError::InvalidBaseUrl` now carries the parse failure and no part of the rejected URL. Before, it carried the URL with only the user name and password removed. The `Debug` output of `OpenAiModelBuilder` now shows a base URL as `<redacted>`. The `Debug` output of `OpenAiModel` now shows a base URL other than the default as `<redacted>`. A `Transport` error from a failed request now holds no URL and names the kind of failure. This replaces the base-URL note of 0.6.13, which removed only the user name and password.
+
 ## [0.6.20](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-openai-v0.6.19...paigasus-helikon-providers-openai-v0.6.20) - 2026-12-31
 
 ### Added
