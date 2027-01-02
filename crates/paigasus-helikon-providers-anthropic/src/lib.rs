@@ -33,7 +33,8 @@
 //! `build()` always needs `http_client`. The key is not trimmed. A key
 //! with a byte that a header cannot hold, for example a trailing newline,
 //! gives [`BuildError::InvalidAuthCredential`]. `Debug` writes `<redacted>`
-//! for the key.
+//! for the key. `Debug` and errors also never show a base URL that the caller
+//! set.
 //!
 //! # Errors
 //!

@@ -5,13 +5,13 @@ use std::sync::Arc;
 use async_stream::stream;
 use async_trait::async_trait;
 use futures_core::stream::BoxStream;
-use futures_util::StreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use paigasus_helikon_core::{
     CancellationToken, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest,
 };
 
 use crate::builder::{AnthropicModelBuilder, Config};
-use crate::error::{failure_from_body, parse_retry_after_ms, SendFailure};
+use crate::error::{failure_from_body, parse_retry_after_ms, transport_error, SendFailure};
 use crate::error_body::read_limited_body;
 use crate::fallback::send_with_fallback;
 use crate::http::{build_headers, messages_url};
@@ -68,7 +68,7 @@ async fn post_once(
         .send()
         .await
         .map_err(|e| SendFailure {
-            error: ModelError::Transport(e.to_string()),
+            error: transport_error(e),
             forced_choice_rejected: false,
         })?;
     let status = response.status();
@@ -126,7 +126,9 @@ impl Model for AnthropicModel {
             };
             let response = sent.output;
 
-            let mut event_stream = sse_events(response.bytes_stream());
+            // A body error can hold the request URL. Remove it before the parser sees it.
+            let body = response.bytes_stream().map_err(reqwest::Error::without_url);
+            let mut event_stream = sse_events(body);
             let mut translator = MessageTranslator::new(sent.synthesizing_output);
 
             loop {
@@ -223,6 +225,7 @@ impl AnthropicModelBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paigasus_helikon_core::{ContentPart, Item};
 
     #[test]
     fn capabilities_reflects_builder_lookup() {
@@ -298,5 +301,34 @@ mod tests {
             path("claude-sonnet-5", ExtendedThinking::Disabled),
             OutputPath::ForcedTool
         );
+    }
+
+    /// reqwest puts the URL in its error text. A URL with no scheme parses (the
+    /// user name is read as the scheme), so `build` accepts it.
+    #[tokio::test]
+    async fn transport_error_from_invoke_has_no_base_url() {
+        crate::test_support::install_crypto_provider();
+        let m = AnthropicModel::messages("claude-sonnet-4-6")
+            .api_key("sk-test")
+            .base_url("user:SECRET@secret-host.example:4000/v1")
+            .build()
+            .unwrap();
+        // An empty request fails before the send, so the request has one message.
+        let mut request = ModelRequest::default();
+        request.messages = vec![Item::UserMessage {
+            content: vec![ContentPart::Text { text: "hi".into() }],
+        }];
+        let result = m.invoke(request, CancellationToken::new()).await;
+        let err = match result {
+            Ok(mut stream) => stream
+                .next()
+                .await
+                .expect("one item")
+                .expect_err("the URL has no http scheme"),
+            Err(e) => e,
+        };
+        assert!(matches!(err, ModelError::Transport(_)), "{err:?}");
+        let out = format!("{err} {err:?}");
+        assert!(!out.to_lowercase().contains("secret"), "{out}");
     }
 }

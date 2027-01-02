@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- `BuildError::InvalidBaseUrl` now carries the parse failure and no part of the rejected URL. Before, it carried the URL as given. The `Debug` output of `AnthropicModelBuilder` now shows a base URL as `<redacted>`. The `Debug` output of `AnthropicModel` now shows a base URL other than the default as `<redacted>`. A `Transport` error from a failed request now holds no URL and names the kind of failure.
+
 ## [0.5.18](https://github.com/SMK1085/paigasus-helikon/compare/paigasus-helikon-providers-anthropic-v0.5.17...paigasus-helikon-providers-anthropic-v0.5.18) - 2026-12-31
 
 ### Other
