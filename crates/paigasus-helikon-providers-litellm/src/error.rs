@@ -166,6 +166,26 @@ pub(crate) fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Opti
         .map(|s| s.saturating_mul(1000))
 }
 
+/// Make a `Transport` error from a reqwest error. The text holds no URL.
+pub(crate) fn transport_error(e: reqwest::Error) -> ModelError {
+    // Read the category first, because `without_url` consumes the error.
+    let category = if e.is_builder() {
+        Some("the request could not be built; check that base_url starts with http:// or https://")
+    } else if e.is_timeout() {
+        Some("timeout")
+    } else if e.is_connect() {
+        Some("connection error")
+    } else {
+        None
+    };
+    let mut text = e.without_url().to_string();
+    if let Some(category) = category {
+        text.push_str(": ");
+        text.push_str(category);
+    }
+    ModelError::Transport(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,5 +504,39 @@ mod tests {
             parse_retry_after_ms(&reqwest::header::HeaderMap::new()),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn transport_error_has_no_url_and_names_a_builder_error() {
+        // No scheme: the user name is read as the scheme.
+        let e = reqwest::Client::new()
+            .post("user:SECRET@secret-host.example:4000/v1")
+            .send()
+            .await
+            .unwrap_err();
+        let out = transport_error(e).to_string();
+        assert!(!out.to_lowercase().contains("secret"), "{out}");
+        assert!(!out.contains("for url"), "{out}");
+        assert!(
+            out.contains("check that base_url starts with http:// or https://"),
+            "{out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn transport_error_names_a_connection_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let e = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/SECRET-path"))
+            .send()
+            .await
+            .unwrap_err();
+        let out = transport_error(e).to_string();
+        assert!(!out.to_lowercase().contains("secret"), "{out}");
+        assert!(!out.contains("for url"), "{out}");
+        assert!(!out.contains("127.0.0.1"), "{out}");
+        assert!(out.contains("connection error"), "{out}");
     }
 }

@@ -6,14 +6,14 @@ use async_stream::stream;
 use async_trait::async_trait;
 use eventsource_stream::EventStreamError;
 use futures_core::stream::BoxStream;
-use futures_util::StreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use paigasus_helikon_core::{
     CancellationToken, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest,
 };
 
 use crate::builder::{BuildError, Config, LiteLlmModelBuilder};
 use crate::cut_guard::cut_kind;
-use crate::error::{classify, parse_retry_after_ms};
+use crate::error::{classify, parse_retry_after_ms, transport_error};
 use crate::error_body::{not_read_text, read_limited_body};
 use crate::sse::StreamChunk;
 use crate::sse_body::sse_events;
@@ -101,7 +101,7 @@ impl Model for LiteLlmModel {
                 _ = cancel.cancelled() => return,
                 r = send_fut => match r {
                     Ok(r) => r,
-                    Err(e) => { yield Err(ModelError::Transport(e.to_string())); return; }
+                    Err(e) => { yield Err(transport_error(e)); return; }
                 },
             };
 
@@ -152,7 +152,9 @@ impl Model for LiteLlmModel {
                 return;
             }
 
-            let mut events = sse_events(response.bytes_stream());
+            // A body error can hold the request URL. Remove it before the parser sees it.
+            let body = response.bytes_stream().map_err(reqwest::Error::without_url);
+            let mut events = sse_events(body);
             let mut translator = ChatTranslator::new();
 
             loop {
@@ -701,5 +703,34 @@ mod tests {
             }
             other => panic!("expected Other, got {other:?}"),
         }
+    }
+
+    /// reqwest puts the URL in its error text, and a path can hold a token.
+    #[tokio::test]
+    async fn transport_error_from_invoke_has_no_base_url() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let m = LiteLlmModel::chat("prod-fast")
+            .base_url(format!("http://127.0.0.1:{port}/SECRET-path"))
+            .api_key("k")
+            .build()
+            .unwrap();
+        let result = m
+            .invoke(ModelRequest::default(), CancellationToken::new())
+            .await;
+        let err = match result {
+            Ok(mut stream) => stream
+                .next()
+                .await
+                .expect("one item")
+                .expect_err("nothing listens on the port"),
+            Err(e) => e,
+        };
+        assert!(matches!(err, ModelError::Transport(_)), "{err:?}");
+        let out = format!("{err} {err:?}");
+        assert!(!out.to_lowercase().contains("secret"), "{out}");
+        assert!(!out.contains("127.0.0.1"), "{out}");
+        assert!(out.contains("connection error"), "{out}");
     }
 }

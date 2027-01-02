@@ -74,28 +74,6 @@ fn is_secret_header(name: &str) -> bool {
         || SECRET_HEADER_PREFIXES.iter().any(|p| n.starts_with(p))
 }
 
-/// Render `endpoint` with any URL userinfo (`user:pass@…`) blanked.
-///
-/// A basic-auth-fronted LiteLLM proxy (`http://admin:s3cret@litellm:4000`)
-/// is a supported deployment shape — `normalise_endpoint` doesn't reject
-/// userinfo, and reqwest honours it — so the credential must be stripped
-/// here rather than assumed absent.
-///
-/// The one caller, [`Config`]'s `Debug` impl, passes an endpoint that
-/// `normalise_endpoint` produced, which always reparses and always has a
-/// host. Any other input gets `<redacted>`: a string that does not parse, or
-/// a URL whose userinfo cannot be blanked, is never returned as given.
-fn redact_endpoint(endpoint: &str) -> String {
-    const REDACTED: &str = "<redacted>";
-    let Ok(mut url) = reqwest::Url::parse(endpoint) else {
-        return REDACTED.to_owned();
-    };
-    if url.set_username("").is_err() || url.set_password(None).is_err() {
-        return REDACTED.to_owned();
-    }
-    url.to_string()
-}
-
 /// `Debug` view of [`Extras`] that shows key names/counts, not values.
 ///
 /// `metadata` and `extra_body` are arbitrary caller-supplied JSON — LiteLLM's
@@ -119,6 +97,8 @@ impl std::fmt::Debug for RedactedExtras<'_> {
     }
 }
 
+// Hand-written so that no secret reaches a `Debug` text. A base URL can hold a
+// secret in its userinfo or path, so no part of the endpoint is shown.
 impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let headers: Vec<(&str, &str)> = self
@@ -136,7 +116,7 @@ impl std::fmt::Debug for Config {
             })
             .collect();
         f.debug_struct("Config")
-            .field("endpoint", &redact_endpoint(&self.endpoint))
+            .field("endpoint", &"<redacted>")
             .field("model_id", &self.model_id)
             .field("auth", &self.auth.as_ref().map(|_| "<redacted>"))
             .field("headers", &headers)
@@ -590,14 +570,6 @@ mod tests {
     }
 
     #[test]
-    fn redact_endpoint_fails_closed() {
-        // Does not parse.
-        assert_eq!(redact_endpoint("not a url"), "<redacted>");
-        // Parses, but has no host, so the userinfo setters fail.
-        assert_eq!(redact_endpoint("admin:s3cret@gw:4000"), "<redacted>");
-    }
-
-    #[test]
     fn builder_debug_never_contains_the_base_url() {
         let dbg = format!(
             "{:?}",
@@ -778,7 +750,7 @@ mod tests {
         // RESERVED_BODY_KEYS, so it's a legal (and realistic) escape-hatch
         // value that must not be printed.
         let m = b()
-            .base_url("http://admin:s3cret-pw@p:4000")
+            .base_url("http://admin:s3cret-pw@secret-host.example:4000/SECRET-path")
             .extra_body(serde_json::json!({ "api_key": "sk-passthrough-secret" }))
             .build()
             .unwrap();
@@ -792,8 +764,12 @@ mod tests {
             "endpoint userinfo username leaked into Debug: {dbg}"
         );
         assert!(
-            dbg.contains("http://p:4000/v1/chat/completions"),
-            "a valid endpoint must stay readable in Debug: {dbg}"
+            dbg.contains(r#"endpoint: "<redacted>""#),
+            "the endpoint must show as redacted in Debug: {dbg}"
+        );
+        assert!(
+            !dbg.to_lowercase().contains("secret"),
+            "endpoint host or path leaked into Debug: {dbg}"
         );
         assert!(
             !dbg.contains("sk-passthrough-secret"),
