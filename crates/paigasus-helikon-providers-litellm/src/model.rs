@@ -708,11 +708,9 @@ mod tests {
     /// reqwest puts the URL in its error text, and a path can hold a token.
     #[tokio::test]
     async fn transport_error_from_invoke_has_no_base_url() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        // Port 1, not a dropped port: a parallel test's server can reuse a freed one.
         let m = LiteLlmModel::chat("prod-fast")
-            .base_url(format!("http://127.0.0.1:{port}/SECRET-path"))
+            .base_url("http://127.0.0.1:1/SECRET-path")
             .api_key("k")
             .build()
             .unwrap();

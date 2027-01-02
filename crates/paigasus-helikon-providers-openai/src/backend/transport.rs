@@ -864,11 +864,9 @@ mod tests {
 
     #[tokio::test]
     async fn transport_error_names_a_connection_error() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        // Port 1, not a dropped port: a parallel test's server can reuse a freed one.
         let e = reqwest::Client::new()
-            .post(format!("http://127.0.0.1:{port}/SECRET-path"))
+            .post("http://127.0.0.1:1/SECRET-path")
             .send()
             .await
             .unwrap_err();
