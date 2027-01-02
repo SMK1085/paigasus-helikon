@@ -1,0 +1,59 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "8197849dea4a",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-1170-anthropic-and-gemini-providers-keep-the",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "crates/paigasus-helikon-providers-anthropic/src/error.rs",
+    "crates/paigasus-helikon-providers-anthropic/src/model.rs",
+    "crates/paigasus-helikon-providers-gemini/src/error.rs",
+    "crates/paigasus-helikon-providers-gemini/src/model.rs",
+    "crates/paigasus-helikon-providers-litellm/src/builder.rs",
+    "crates/paigasus-helikon-providers-litellm/src/error.rs",
+    "crates/paigasus-helikon-providers-litellm/src/model.rs",
+    "crates/paigasus-helikon-providers-openai/src/backend/transport.rs",
+    "crates/paigasus-helikon-providers-openai/src/builder.rs",
+    "docs/book/src/concepts/model-providers.md",
+    "docs/superpowers/plans/2027-01-02-sma-1170-base-url-redaction.md",
+    "docs/superpowers/specs/2027-01-01-sma-1170-base-url-redaction-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/81/97849dea4a/0/metadata.json",
+      "transcript": "/81/97849dea4a/0/full.jsonl",
+      "compact_transcript": "/81/97849dea4a/0/transcript.jsonl",
+      "content_hash": "/81/97849dea4a/0/content_hash.txt",
+      "prompt": "/81/97849dea4a/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 27023,
+    "cache_read_tokens": 3028725,
+    "output_tokens": 8118,
+    "api_call_count": 12,
+    "subagent_tokens": {
+      "input_tokens": 52,
+      "cache_creation_tokens": 326775,
+      "cache_read_tokens": 2203147,
+      "output_tokens": 26430,
+      "api_call_count": 26
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 114,
+    "layers": {
+      "betterleaks": 57,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 6,
+      "credentialed_uri": 33,
+      "entropy": 51,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01DAFsy5v2sXFmwSpsPGaVz1",
+  "agent_id": "a336ed7662546ac51",
+  "subagent_type": "general-purpose",
+  "task_description": "Replace dropped-port test pattern",
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 57187,
+    "cache_read_tokens": 199575,
+    "output_tokens": 1821,
+    "api_call_count": 4
+  },
+  "started_at": "2027-01-02T08:19:33.548024245Z",
+  "completed_at": "2027-01-02T08:21:19.681462399Z"
+}
