@@ -7,7 +7,7 @@ Date: 2027-01-01. Ticket: SMA-1170. Crates:
 ## Intent
 
 A user can put a credential in `base_url`: basic auth for a reverse proxy, a
-gateway token in the path, or a key in the query string. The three providers
+gateway token in the path, or a key in the query string. The four providers
 can print that credential in an error or in `Debug` output, and both go to
 logs. SMA-544 closed the `InvalidBaseUrl` and builder `Debug` parts of this
 leak in the LiteLLM provider. This change gives all four providers one
@@ -16,9 +16,9 @@ base URL, or any part of one.
 
 ## Goals
 
-1. `BuildError::InvalidBaseUrl` from the three providers contains no part of
+1. `BuildError::InvalidBaseUrl` from the four providers contains no part of
    the rejected input.
-2. The `Debug` output of the three builders and the three built models
+2. The `Debug` output of the four builders and the four built models
    contains no part of a caller-supplied base URL.
 3. A `ModelError::Transport` that comes from a `reqwest::Error` contains no
    URL, and still names the kind of failure.
@@ -105,7 +105,7 @@ remaining LiteLLM places in this PR.
 ## Design
 
 The same three rules apply in each crate. Each crate keeps its own small
-helper; there is no shared crate for them, because the three providers share
+helper; there is no shared crate for them, because the providers share
 no internal dependency besides `core` and a `core` API would force a `core`
 bump (see `CLAUDE.md`, version caveats).
 
